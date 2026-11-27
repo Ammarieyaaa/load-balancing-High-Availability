@@ -4,7 +4,7 @@ Répartiteur de charge **HAProxy** placé devant trois serveurs web **Nginx**, o
 
 > **Projet 9** : Load Balancing HTTP, répartition de charge, supervision et administration.
 
-![Interface de supervision HAProxy Stats](captures/haproxy-stats.png)
+![Interface de supervision HAProxy Stats](captures/2.png)
 
 ---
 
