@@ -1,0 +1,13 @@
+scenario,strategy,round,requests,requests_per_sec,latency_avg,latency_max
+fast,roundrobin,1,8596,427.73,74.67ms,450.70ms
+fast,roundrobin,2,8402,418.56,80.78ms,634.42ms
+fast,roundrobin,3,16027,797.44,38.32ms,380.48ms
+fast,leastconn,1,13620,677.79,49.83ms,399.20ms
+fast,leastconn,2,8596,428.13,72.42ms,382.70ms
+fast,leastconn,3,6756,336.41,95.51ms,603.49ms
+fast,source,1,10900,543.66,60.56ms,328.30ms
+fast,source,2,8661,431.73,74.01ms,419.52ms
+fast,source,3,8875,441.78,84.66ms,990.48ms
+fast,weighted,1,11906,595.02,53.70ms,336.70ms
+fast,weighted,2,8118,405.12,92.75ms,909.75ms
+fast,weighted,3,5314,264.72,118.41ms,530.53ms

@@ -1,0 +1,8 @@
+Running 20s test @ http://localhost:8080/slow.bin
+  2 threads and 30 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency    54.97ms   50.51ms 488.58ms   87.37%
+    Req/Sec   267.50    126.62   831.00     74.65%
+  10529 requests in 20.05s, 1.01GB read
+Requests/sec:    525.03
+Transfer/sec:     51.42MB

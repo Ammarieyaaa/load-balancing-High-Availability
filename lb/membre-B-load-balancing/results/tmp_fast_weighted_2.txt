@@ -1,0 +1,8 @@
+Running 20s test @ http://localhost:8080/
+  2 threads and 30 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency    92.75ms  109.51ms 909.75ms   92.30%
+    Req/Sec   212.21     86.59   575.00     68.78%
+  8118 requests in 20.04s, 2.11MB read
+Requests/sec:    405.12
+Transfer/sec:    107.61KB

@@ -1,0 +1,46 @@
+services:
+  web1:
+    image: nginx:alpine
+    container_name: web1
+    volumes:
+      - ./nginx/web1:/usr/share/nginx/html:ro
+    networks:
+      - lb-network
+
+  web2:
+    image: nginx:alpine
+    container_name: web2
+    volumes:
+      - ./nginx/web2:/usr/share/nginx/html:ro
+    networks:
+      - lb-network
+
+  web3:
+    image: nginx:alpine
+    container_name: web3
+    volumes:
+      - ./nginx/web3:/usr/share/nginx/html:ro
+    networks:
+      - lb-network
+
+  haproxy:
+    image: haproxy:alpine
+    container_name: haproxy
+    ports:
+      - "8080:8080"
+      - "8404:8404"
+    volumes:
+      - ../haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+      - haproxy-state:/var/lib/haproxy
+    networks:
+      - lb-network
+    depends_on:
+      - web1
+      - web2
+      - web3
+
+networks:
+  lb-network:
+    driver: bridge
+volumes:
+  haproxy-state:
