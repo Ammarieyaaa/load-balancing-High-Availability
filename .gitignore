@@ -1,0 +1,20 @@
+# Secrets : jamais dans Git
+.env
+*.pem
+infra/ssh/id_ed25519
+infra/ssh/id_ed25519.pub
+
+# Fichiers lourds (vidéos et captures vont sur le Drive)
+infra/images/
+*.tar
+*.mp4
+*.mov
+*.pcap
+*.pcapng
+
+# Résultats locaux des tests du socle
+infra/results/
+
+# Systèmes
+.DS_Store
+Thumbs.db

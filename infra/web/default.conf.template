@@ -1,0 +1,44 @@
+# Modèle traité au démarrage par l'entrypoint officiel nginx (envsubst) :
+# seules ${SERVER_NAME} et ${DOWNLOAD_RATE} sont remplacées.
+
+server {
+    listen 80 default_server;
+    server_name _;
+    root /usr/share/nginx/html;
+
+    # Permet de compter la répartition côté client (curl -sI ... | grep X-Server)
+    add_header X-Server "${SERVER_NAME}" always;
+
+    # Contrôle de santé utilisé par HAProxy (GET /health)
+    location = /health {
+        access_log off;
+        default_type text/plain;
+        return 200 "OK\n";
+    }
+
+    # Nom du serveur en texte brut, pratique pour les boucles curl
+    location = /whoami {
+        default_type text/plain;
+        return 200 "${SERVER_NAME}\n";
+    }
+
+    # Téléchargement lent (scénario C5 : vidange d'un serveur pendant un transfert)
+    location /download/ {
+        limit_rate ${DOWNLOAD_RATE};
+    }
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+}
+
+# Statistiques nginx, accessibles uniquement en local (exporter, même pile réseau)
+server {
+    listen 127.0.0.1:8080;
+    location = /nginx_status {
+        stub_status;
+        access_log off;
+        allow 127.0.0.1;
+        deny all;
+    }
+}

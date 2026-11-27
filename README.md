@@ -1,0 +1,645 @@
+<div align="center">
+
+# Projet 9 : Équilibrage de charge et haute disponibilité des services réseau
+
+**Supprimer le point unique de défaillance d'un service web avec HAProxy, Keepalived/VRRP, Nginx et Docker, puis le prouver par la mesure.**
+
+![Docker](https://img.shields.io/badge/Docker-29.x-2496ED?logo=docker&logoColor=white)
+![Nginx](https://img.shields.io/badge/Nginx-1.27-009639?logo=nginx&logoColor=white)
+![HAProxy](https://img.shields.io/badge/HAProxy-load%20balancer-106DA9)
+![Keepalived](https://img.shields.io/badge/Keepalived-VRRP-orange)
+![Prometheus](https://img.shields.io/badge/Prometheus-supervision-E6522C?logo=prometheus&logoColor=white)
+![Grafana](https://img.shields.io/badge/Grafana-tableaux%20de%20bord-F46800?logo=grafana&logoColor=white)
+![Tests](https://img.shields.io/badge/tests%20socle-33%2F33%20OK-brightgreen)
+
+GL3 Réseaux et Systèmes Répartis · Projet 9 · Équipe de 5 responsables techniques
+
+</div>
+
+---
+
+## Sommaire
+
+1. [Le problème et notre solution](#1-le-problème-et-notre-solution)
+2. [Architecture](#2-architecture)
+3. [Plan d'adressage et ports](#3-plan-dadressage-et-ports)
+4. [Démarrage rapide](#4-démarrage-rapide)
+5. [Installation pas à pas](#5-installation-pas-à-pas)
+6. [Déployer V0 puis V1](#6-déployer-v0-puis-v1)
+7. [Vérifier que tout fonctionne](#7-vérifier-que-tout-fonctionne)
+8. [Le service web](#8-le-service-web)
+9. [Sécurité réseau](#9-sécurité-réseau)
+10. [Routage entre zones : netagent](#10-routage-entre-zones--netagent)
+11. [Contrat d'interface et intégration des blocs](#11-contrat-dinterface-et-intégration-des-blocs)
+12. [Résultats mesurés](#12-résultats-mesurés)
+13. [Référence des commandes](#13-référence-des-commandes)
+14. [Dépannage](#14-dépannage)
+15. [Structure du dépôt](#15-structure-du-dépôt)
+16. [Équipe et répartition](#16-équipe-et-répartition)
+17. [Règles Git de l'équipe](#17-règles-git-de-léquipe)
+
+---
+
+## 1. Le problème et notre solution
+
+**Le problème.** Un service web publié sur **un seul serveur** est un *point unique de défaillance* (SPOF) : si ce serveur tombe en panne, plante ou doit être mis à jour, le service s'arrête pour tout le monde. Sa capacité est aussi limitée à celle d'une seule machine.
+
+**Notre solution.** Nous comparons deux architectures, construites uniquement avec des logiciels libres et entièrement conteneurisées :
+
+| | **V0 : référence** | **V1 : solution** |
+| --- | --- | --- |
+| Serveurs web | 1 (web1) | 3 (web1 à web3), extensible jusqu'à 10 avec `scale.sh` |
+| Accès client | direct à `10.0.3.21` | uniquement par la **VIP `10.0.2.10`** |
+| Répartiteur | aucun | 2 HAProxy (lb1 actif, lb2 en secours) |
+| Basculement | aucun | Keepalived/VRRP : la VIP passe sur lb2 si lb1 tombe |
+| Contrôle de santé | aucun | `GET /health` toutes les 2 s ; serveur retiré après 3 échecs |
+| Supervision | Prometheus + Grafana | Prometheus + Grafana |
+| SPOF | **oui** (web1) | **non** pour les serveurs et le répartiteur |
+
+L'objectif est de démontrer, chiffres à l'appui, que V1 offre un meilleur débit, une meilleure disponibilité et un basculement rapide en cas de panne.
+
+---
+
+## 2. Architecture
+
+L'environnement est découpé en **4 zones réseau isolées**. Chaque zone est un réseau Docker distinct. Les zones ne communiquent **que** par le pare-feu `fw`, qui refuse tout par défaut.
+
+```mermaid
+flowchart TB
+    subgraph CL["Zone clients · net_clients · 10.0.1.0/24"]
+        C1["client1<br/>10.0.1.21"]
+        C2["client2<br/>10.0.1.22"]
+    end
+
+    FW{{"fw : pare-feu et routeur<br/>.254 dans chaque zone<br/>politique DROP par défaut"}}
+
+    subgraph LBZ["Zone répartiteurs · net_lb · 10.0.2.0/24"]
+        VIP(["VIP 10.0.2.10"])
+        LB1["lb1 · 10.0.2.11<br/>HAProxy + Keepalived<br/>MASTER, priorité 101"]
+        LB2["lb2 · 10.0.2.12<br/>HAProxy + Keepalived<br/>BACKUP, priorité 100"]
+    end
+
+    subgraph WEBZ["Zone serveurs web · net_web · 10.0.3.0/24"]
+        W1["web1 · 10.0.3.21<br/>nginx :80 · sshd :22<br/>exporter :9113"]
+        W2["web2 · 10.0.3.22"]
+        W3["web3 · 10.0.3.23"]
+        W4["web4 à web10<br/>10.0.3.24 à .30<br/>ajoutés par scale.sh"]
+    end
+
+    subgraph SUP["Zone supervision · net_sup · 10.0.4.0/24"]
+        P["prometheus · 10.0.4.31"]
+        G["grafana · 10.0.4.32"]
+        A["admin · 10.0.4.40<br/>poste SSH"]
+    end
+
+    C1 & C2 -->|"HTTP :80"| FW
+    FW -->|"vers la VIP uniquement"| VIP
+    VIP -.- LB1
+    VIP -.- LB2
+    LB1 <-->|VRRP| LB2
+    LB1 & LB2 -->|"requêtes et /health<br/>(patte directe dans net_web)"| W1 & W2 & W3 & W4
+    P -->|":8404 et :9113"| FW
+    A -->|"SSH :22 par clé"| FW
+    G --> P
+```
+
+**Les trois idées clés :**
+
+1. **Les clients ne connaissent que la VIP.** En V1, le pare-feu bloque l'accès direct aux serveurs web. Tout le trafic passe donc par le répartiteur, et les mesures de V1 reflètent bien l'architecture répartie.
+2. **Les répartiteurs ont deux pattes.** lb1 et lb2 sont à la fois dans `net_lb` (côté clients) et dans `net_web` (côté serveurs). Les requêtes et les contrôles de santé vers les serveurs ne traversent pas le pare-feu.
+3. **Le routage est automatique.** Docker ne permet pas de donner des routes statiques à un conteneur. Le conteneur `netagent` les installe tout seul à chaque démarrage (voir [section 10](#10-routage-entre-zones--netagent)).
+
+En **V0**, seuls `client1`, `fw`, `web1` et son exporter, `admin` et `netagent` sont déployés, et le pare-feu autorise `client1 → 10.0.3.21:80` en direct.
+
+Une version texte du schéma, imprimable, est dans [docs/schema-reseau.md](docs/schema-reseau.md).
+
+---
+
+## 3. Plan d'adressage et ports
+
+### Adresses
+
+| Zone | Réseau Docker | Sous-réseau | Adresses fixes |
+| ---- | ------------- | ----------- | -------------- |
+| Clients | `net_clients` | `10.0.1.0/24` | client1 `.21` · client2 `.22` |
+| Répartiteurs | `net_lb` | `10.0.2.0/24` | **VIP `.10`** · lb1 `.11` · lb2 `.12` |
+| Serveurs web | `net_web` | `10.0.3.0/24` | patte web de lb1 `.11` et de lb2 `.12` · **web N = `.(20+N)`** : web1 `.21`, web2 `.22`, web3 `.23` · pool `scale.sh` : `.24` à `.30` |
+| Supervision | `net_sup` | `10.0.4.0/24` | prometheus `.31` · grafana `.32` · admin `.40` |
+
+**Adresses réservées dans chaque zone :**
+
+| Adresse | Rôle | Pourquoi c'est important |
+| ------- | ---- | ------------------------ |
+| `.1` | passerelle Docker (l'hôte) | **ne jamais l'utiliser comme VIP**. C'est pour cela que la VIP est en `10.0.2.10` et non en `10.0.2.1`. |
+| `.254` | pare-feu `fw` | passage obligé entre zones |
+| `.128` à `.253` | plage d'attribution automatique de Docker | un conteneur sans adresse explicite ne peut jamais prendre la VIP ni l'adresse d'un serveur |
+
+### Ports
+
+| Port | Service | Où |
+| ---- | ------- | -- |
+| 80 | HTTP | VIP, lb1, lb2, serveurs web |
+| 22 | SSH (clé uniquement) | serveurs web, répartiteurs |
+| 8404 | statistiques HAProxy (`/stats`) | lb1, lb2 |
+| 9113 | exporter Prometheus Nginx | chaque serveur web |
+| 9090 | Prometheus | 10.0.4.31 |
+| 3000 | Grafana | 10.0.4.32 |
+| 5201 | iperf3 (campagne C3) | serveurs web |
+
+### Noms des conteneurs
+
+`fw`, `netagent`, `web1`…`web10`, `web1-exporter`…`web10-exporter`, `client1`, `client2`, `admin`, `lb1`, `lb2`, `prometheus`, `grafana`.
+
+---
+
+## 4. Démarrage rapide
+
+Si Docker est déjà installé :
+
+```bash
+git clone https://github.com/Ammarieyaaa/load-balancing-High-Availability.git
+cd load-balancing-High-Availability
+
+bash infra/deploy.sh v1                 # déploie tout (environ 10 s une fois les images construites)
+bash infra/scripts/test_infra.sh v1     # 33 vérifications automatiques
+docker exec client1 curl -s http://10.0.2.10/whoami    # passe par la VIP (nécessite lb/ et ha/)
+
+bash infra/destroy.sh                   # supprime tout
+```
+
+---
+
+## 5. Installation pas à pas
+
+### 5.1 Prérequis
+
+| Élément | Version testée | Remarque |
+| ------- | -------------- | -------- |
+| Système | Windows 11 + WSL 2 | Linux pris en charge ; macOS non testé |
+| Docker Engine | 29.9.3 | inclus dans Docker Desktop |
+| Docker Compose | v2 (5.7.0) | commande `docker compose`, **avec un espace** |
+| Bash | Git Bash (Windows) ou bash (Linux) | tous les scripts sont en bash |
+| Git | 2.x | pour cloner le dépôt |
+| Internet | au premier lancement | téléchargement des images de base |
+
+### 5.2 Installer Docker sous Windows 10/11
+
+1. Ouvrir **PowerShell en administrateur** et activer WSL 2 :
+   ```powershell
+   wsl --install
+   ```
+   Redémarrer le PC.
+2. Télécharger et installer **Docker Desktop** : <https://docs.docker.com/desktop/setup/install/windows-install/>. Pendant l'installation, cocher **« Use WSL 2 based engine »**.
+3. Installer **Git for Windows**, qui fournit Git Bash : <https://git-scm.com/download/win>. Garder les options par défaut.
+4. Lancer Docker Desktop et attendre que la barre du bas affiche **« Engine running »**.
+5. Ouvrir **Git Bash**. Toutes les commandes de ce README se tapent dans Git Bash.
+
+### 5.3 Installer Docker sous Linux (Ubuntu ou Debian)
+
+```bash
+curl -fsSL https://get.docker.com | sudo sh
+sudo usermod -aG docker $USER
+# se déconnecter puis se reconnecter pour que le groupe docker soit pris en compte
+```
+
+### 5.4 Vérifier l'installation
+
+```bash
+docker version            # doit afficher une section "Server"
+docker compose version    # doit afficher "Docker Compose version v2..." ou plus
+docker run --rm hello-world
+```
+
+Si `docker version` n'affiche pas de section *Server*, Docker Desktop n'est pas lancé.
+
+### 5.5 Récupérer le projet
+
+```bash
+git clone https://github.com/Ammarieyaaa/load-balancing-High-Availability.git
+cd load-balancing-High-Availability
+```
+
+> **Windows :** ne pas modifier les fichiers `.sh` avec un éditeur qui les convertit en fins de ligne Windows (CRLF). Le fichier `.gitattributes` force les fins de ligne Unix au clonage.
+
+---
+
+## 6. Déployer V0 puis V1
+
+Toutes les commandes se lancent **depuis la racine du dépôt**.
+
+### 6.1 V0 : l'architecture de référence (avec SPOF)
+
+```bash
+bash infra/deploy.sh v0
+```
+
+Le script exécute 6 étapes et affiche `OK` pour chacune :
+
+| Étape | Ce qui se passe |
+| ----- | --------------- |
+| 1/6 Prérequis | vérifie que `docker` et `docker compose` répondent |
+| 2/6 Images | construit `p9/web`, `p9/client`, `p9/fw`, `p9/netagent` et télécharge l'exporter (2 à 3 min au premier lancement, quelques secondes ensuite grâce au cache) |
+| 3/6 Clés SSH | génère la paire de clés Ed25519 de l'administrateur dans `infra/ssh/`, si elle n'existe pas encore |
+| 4/6 Socle | crée les 4 réseaux, démarre `fw`, `netagent`, `web1`, `web1-exporter`, `client1`, `admin`, puis passe le pare-feu en mode `v0` |
+| 5/6 Blocs | non utilisé en V0 |
+| 6/6 Santé | attend que `web1` soit `healthy` (30 s au maximum) |
+
+Test manuel, le client accède **directement** au serveur :
+
+```bash
+docker exec client1 curl -s http://10.0.3.21/whoami
+# web1
+```
+
+### 6.2 V1 : la solution
+
+```bash
+bash infra/deploy.sh v1
+```
+
+On peut lancer V1 directement, ou passer de V0 à V1 sans rien détruire. Le script ajoute web2, web3, leurs exporters et client2, passe le pare-feu en mode `v1`, puis lance automatiquement les blocs des autres membres s'ils existent :
+
+```
+lb/docker-compose.yml          (bloc B : HAProxy)
+ha/docker-compose.yml          (bloc C : Keepalived)
+monitoring/docker-compose.yml  (bloc E : Prometheus, Grafana)
+```
+
+Ce qui change pour le client en V1 :
+
+```bash
+docker exec client1 curl -s -m 3 http://10.0.3.21/health
+# (rien, délai dépassé) : l'accès direct est bloqué par le pare-feu
+
+docker exec client1 curl -s http://10.0.2.10/whoami
+# web1, puis web2, puis web3... : passe par la VIP
+```
+
+### 6.3 Revenir à V0, détruire
+
+```bash
+bash infra/deploy.sh v0        # retire web2, web3 et client2, et remet le pare-feu en mode v0
+bash infra/destroy.sh          # supprime tous les conteneurs et réseaux (images et clés conservées)
+bash infra/destroy.sh --all    # supprime aussi les images p9/* et les clés SSH
+```
+
+`destroy.sh` arrête aussi les blocs `lb/`, `ha/`, `monitoring/` et les serveurs `web4` à `web10` créés par `scale.sh`.
+
+---
+
+## 7. Vérifier que tout fonctionne
+
+```bash
+bash infra/scripts/test_infra.sh v0     # 19 vérifications
+bash infra/scripts/test_infra.sh v1     # 33 vérifications (34 si lb1 tourne)
+```
+
+Chaque ligne affiche `[OK]` ou `[ECHEC]` avec la valeur attendue et la valeur obtenue. Les résultats sont aussi écrits dans `infra/results/test_infra_<version>.csv`.
+
+| Catégorie | Ce qui est vérifié |
+| --------- | ------------------ |
+| Réseaux | les 4 sous-réseaux et l'adresse de chaque serveur web |
+| Service web | `/health` = 200, `/whoami` = nom du serveur, en-tête `X-Server`, fichier C5 de 20 971 520 octets |
+| Supervision | l'exporter répond sur `:9113` avec `nginx_up 1` ; `/nginx_status` n'est **pas** joignable depuis le réseau |
+| Routage | client1 et web1 ont bien leurs routes via le pare-feu |
+| Filtrage V0 | client1 joint web1 en direct |
+| Filtrage V1 | client1 **ne peut pas** joindre web1 ni client2 joindre web2 ; client1 joint la VIP (si lb1 tourne) |
+| SSH | client1 ne peut pas ouvrir de session SSH ; admin se connecte par clé ; mot de passe et root refusés |
+
+---
+
+## 8. Le service web
+
+Image `p9/web:1.0`, construite à partir de `nginx:1.27-alpine` ([infra/web/](infra/web/)).
+
+| URL | Réponse | Utilisée par |
+| --- | ------- | ------------ |
+| `/` | page HTML avec le nom et l'IP du serveur | démonstration dans le navigateur ou avec curl |
+| `/health` | `200 OK` (texte), non journalisée | contrôles de santé HAProxy (B), `scale.sh` (D) |
+| `/whoami` | nom du serveur, par exemple `web2` | boucles curl de répartition et de disponibilité (B, C, D) |
+| `/download/big.bin` | fichier de 20 Mo, débit limité à 512 ko/s (environ 40 s) | scénario C5 : vidange d'un serveur pendant un téléchargement (D) |
+| `127.0.0.1:8080/nginx_status` | `stub_status` Nginx, **local uniquement** | exporter (E) |
+| `<ip>:9113/metrics` | métriques Prometheus | Prometheus (E) |
+
+Toutes les réponses portent l'en-tête **`X-Server: webN`**. Pour compter la répartition :
+
+```bash
+for i in $(seq 30); do docker exec client1 curl -s http://10.0.2.10/whoami; done | sort | uniq -c
+```
+
+**Variables d'environnement du conteneur :**
+
+| Variable | Défaut | Effet |
+| -------- | ------ | ----- |
+| `SERVER_NAME` | nom d'hôte | nom affiché par `/`, `/whoami` et `X-Server` |
+| `DOWNLOAD_RATE` | `512k` | débit de `/download/` (syntaxe Nginx `limit_rate`) |
+
+L'exporter (`nginx/nginx-prometheus-exporter:1.3.0`) est un conteneur séparé qui **partage la pile réseau** de son serveur. Il lit `/nginx_status` en local et répond à la même adresse IP que le serveur, sur le port 9113.
+
+---
+
+## 9. Sécurité réseau
+
+### 9.1 Pare-feu entre zones
+
+Le conteneur `fw` ([infra/fw/rules.sh](infra/fw/rules.sh)) applique un filtrage iptables **à états** : politique `DROP` par défaut, réponses (`ESTABLISHED,RELATED`) acceptées, paquets `INVALID` rejetés. Seuls les flux suivants sont autorisés :
+
+| Source | Destination | Port | Mode | Pourquoi |
+| ------ | ----------- | ---- | ---- | -------- |
+| clients `10.0.1.0/24` | web1 `10.0.3.21` | TCP 80 | **V0** | accès direct de référence |
+| clients `10.0.1.0/24` | VIP `10.0.2.10` | TCP 80 | **V1** | seul point d'entrée du service |
+| clients `10.0.1.0/24` | zone web `10.0.3.0/24` | TCP 5201 | V0 et V1 | iperf3 (campagne C3) ; se désactive avec `ALLOW_IPERF=0` |
+| prometheus `10.0.4.31` | zone lb `10.0.2.0/24` | TCP 8404 | V0 et V1 | statistiques HAProxy |
+| prometheus `10.0.4.31` | zone web `10.0.3.0/24` | TCP 9113 | V0 et V1 | exporters Nginx |
+| admin `10.0.4.40` | zones lb et web | TCP 22 | V0 et V1 | administration SSH |
+| toutes | toutes | ICMP echo | V0 et V1 | diagnostic (`ping`) |
+| *tout le reste* | | | | **refusé** |
+
+```bash
+docker exec fw iptables -L FORWARD -v -n    # règles et compteurs de paquets
+docker exec fw /fw/rules.sh v1              # changer de mode sans redéployer
+```
+
+### 9.2 SSH par clé uniquement (BNF5)
+
+Configuration de `sshd` ([infra/web/sshd_config](infra/web/sshd_config)) :
+
+- `PasswordAuthentication no` et `KbdInteractiveAuthentication no` : pas de mot de passe ;
+- `PermitRootLogin no` : root interdit ;
+- `AllowUsers admin` : un seul compte autorisé ;
+- `MaxAuthTries 3`, `LoginGraceTime 20` ;
+- `AllowTcpForwarding no`, `X11Forwarding no`.
+
+La paire de clés Ed25519 est générée automatiquement au premier `deploy.sh` dans `infra/ssh/`, qui est **exclu de Git**. La clé publique est montée dans chaque serveur web ; la clé privée seulement dans le conteneur `admin`. Chaque serveur génère ses propres clés d'hôte au démarrage.
+
+```bash
+docker exec -it admin ssh admin@10.0.3.21        # connexion interactive à web1
+docker exec admin ssh admin@10.0.3.22 hostname   # commande à distance -> web2
+```
+
+### 9.3 Autres mesures
+
+- `/nginx_status` n'écoute que sur `127.0.0.1`.
+- **Aucun port n'est publié sur l'hôte** : le service n'est joignable que depuis les réseaux du laboratoire.
+- Images basées sur Alpine, toutes les versions sont figées.
+- Aucun secret dans Git : `.gitignore` exclut les clés, `.env`, les images exportées et les résultats locaux.
+
+### 9.4 Limites assumées
+
+| Limite | Explication | Perspective |
+| ------ | ----------- | ----------- |
+| `netagent` est privilégié | il accède au socket Docker pour installer les routes | en production : routeur dédié ou routes distribuées par DHCP |
+| `fw` est un SPOF pour le trafic entre zones | sa panne coupe l'accès des clients à la VIP (pas le trafic LB → serveurs) | doubler le pare-feu avec VRRP |
+| Trafic en HTTP clair | pas de TLS | terminaison TLS sur HAProxy |
+| Filtrage par adresse IP | une usurpation d'IP au sein d'une même zone n'est pas traitée | filtrage de niveau 2 |
+
+---
+
+## 10. Routage entre zones : netagent
+
+**Le problème.** Un conteneur Docker n'a qu'une route par défaut, vers l'hôte, et Docker isole les réseaux entre eux. Sans routes statiques, `client1` ne peut pas atteindre `10.0.2.10` en passant par le pare-feu.
+
+**La solution.** `netagent` ([infra/netagent/netagent.sh](infra/netagent/netagent.sh)) écoute les événements Docker. Dès qu'un conteneur démarre ou se connecte à un réseau, il ajoute dans ce conteneur une route vers chacune des **autres** zones, via le `.254` de la zone du conteneur. Exemples :
+
+| Conteneur | Zones attachées | Routes ajoutées |
+| --------- | --------------- | --------------- |
+| client1 | 10.0.1 | `10.0.2.0/24`, `10.0.3.0/24`, `10.0.4.0/24` via `10.0.1.254` |
+| web1 | 10.0.3 | `10.0.1.0/24`, `10.0.2.0/24`, `10.0.4.0/24` via `10.0.3.254` |
+| lb1 | 10.0.2 et 10.0.3 | `10.0.1.0/24`, `10.0.4.0/24` via `10.0.2.254` |
+| prometheus | 10.0.4 | `10.0.1.0/24`, `10.0.2.0/24`, `10.0.3.0/24` via `10.0.4.254` |
+
+Un balayage complet toutes les 15 s sert de filet de sécurité. Les exporters, qui partagent la pile réseau de leur serveur, sont ignorés.
+
+**Conséquence pour l'équipe : aucune configuration de route à faire.** Un `docker restart lb1` (pannes de C) ou un `scale.sh add web4` (D) récupère ses routes automatiquement.
+
+```bash
+docker logs netagent
+# [netagent] 14:30:11 lb1 : 10.0.1.0/24 via 10.0.2.254
+# [netagent] 14:30:11 lb1 : 10.0.4.0/24 via 10.0.2.254
+```
+
+---
+
+## 11. Contrat d'interface et intégration des blocs
+
+Le contrat a été figé le jour 1 pour que chaque bloc soit développé indépendamment. L'intégration consiste ensuite à assembler les blocs.
+
+| Règle | Valeur |
+| ----- | ------ |
+| VIP | `10.0.2.10` (jamais `10.0.2.1`, qui est la passerelle Docker) |
+| LB | lb1 `10.0.2.11` / `10.0.3.11`, lb2 `10.0.2.12` / `10.0.3.12` |
+| Serveurs web | web N = `10.0.3.(20+N)` ; pool de `scale.sh` : `.24` à `.30` |
+| Supervision | prometheus `10.0.4.31`, grafana `10.0.4.32` |
+| D ↔ B | dans `haproxy.cfg`, la liste des serveurs est entre les lignes `# BEGIN-SERVERS` et `# END-SERVERS` |
+| D ↔ E | les cibles Prometheus sont dans un fichier unique (`monitoring/targets/web.json`) que `scale.sh` modifie |
+| Tous | résultats bruts en CSV nommés `<scenario>_<version>_<run>.csv`, colonnes communes `horodatage,requetes,erreurs,latence` |
+
+### 11.1 Brancher son bloc sur les réseaux (B, C, E)
+
+Les réseaux appartiennent au bloc A. Dans votre `docker-compose.yml`, déclarez-les en **`external: true`** et utilisez les adresses du contrat :
+
+```yaml
+# lb/docker-compose.yml (exemple pour B et C)
+networks:
+  net_lb:  { external: true }
+  net_web: { external: true }
+
+services:
+  lb1:
+    image: ...                 # votre image HAProxy + Keepalived
+    container_name: lb1
+    cap_add: [NET_ADMIN]       # nécessaire pour que Keepalived pose la VIP
+    networks:
+      net_lb:  { ipv4_address: 10.0.2.11 }
+      net_web: { ipv4_address: 10.0.3.11 }
+  lb2:
+    image: ...
+    container_name: lb2
+    cap_add: [NET_ADMIN]
+    networks:
+      net_lb:  { ipv4_address: 10.0.2.12 }
+      net_web: { ipv4_address: 10.0.3.12 }
+```
+
+```yaml
+# monitoring/docker-compose.yml (exemple pour E)
+networks:
+  net_sup: { external: true }
+
+services:
+  prometheus:
+    image: prom/prometheus
+    container_name: prometheus
+    networks:
+      net_sup: { ipv4_address: 10.0.4.31 }
+  grafana:
+    image: grafana/grafana
+    container_name: grafana
+    networks:
+      net_sup: { ipv4_address: 10.0.4.32 }
+```
+
+Les fichiers placés à ces emplacements sont lancés par `deploy.sh v1` et arrêtés par `destroy.sh`. Pour développer seul, lancez d'abord `bash infra/deploy.sh v1`, puis `docker compose -f lb/docker-compose.yml up -d`.
+
+Cibles Prometheus à utiliser : `10.0.3.21:9113`, `10.0.3.22:9113`, `10.0.3.23:9113`, `10.0.2.11:8404`, `10.0.2.12:8404`.
+
+### 11.2 Créer un serveur web (pour `scale.sh`, bloc D)
+
+Commande testée pour `web4`. Remplacer `4` par N et `.24` par `.(20+N)` :
+
+```bash
+docker run -d --name web4 --hostname web4 \
+  --network net_web --ip 10.0.3.24 \
+  -e SERVER_NAME=web4 \
+  -v "$PWD/infra/ssh/id_ed25519.pub:/run/keys/authorized_keys:ro" \
+  --health-cmd "wget -q -O /dev/null http://127.0.0.1/health" --health-interval 5s \
+  p9/web:1.0
+
+docker run -d --name web4-exporter --network container:web4 \
+  nginx/nginx-prometheus-exporter:1.3.0 \
+  --nginx.scrape-uri=http://127.0.0.1:8080/nginx_status
+```
+
+Sous Git Bash : ajouter `export MSYS_NO_PATHCONV=1` en tête du script et remplacer `$PWD` par `$(pwd -W)`. Les routes de `web4` sont installées automatiquement par `netagent`.
+
+Retrait : `docker rm -f web4 web4-exporter`, après la vidange côté HAProxy.
+
+---
+
+## 12. Résultats mesurés
+
+> **Règle de l'équipe : aucun chiffre inventé.** Un résultat qui n'a pas encore été mesuré est noté *à mesurer*.
+
+### Environnement de mesure
+
+| Élément | Valeur |
+| ------- | ------ |
+| Processeur | Intel Core i5-1235U (12ᵉ génération) |
+| Mémoire de l'hôte | 20 Go |
+| Système | Windows 11 Pro, WSL 2 (noyau 6.18.58.1) |
+| Ressources de Docker | 12 processeurs logiques, 9,6 Gio |
+| Docker / Compose | 29.9.3 / 5.7.0 |
+
+### Socle (bloc A), mesuré
+
+| Mesure | Résultat |
+| ------ | -------- |
+| Vérifications automatiques V0 | **19 / 19 OK** |
+| Vérifications automatiques V1 | **33 / 33 OK** |
+| V1 avec un HAProxy de test sur la VIP | **34 / 34 OK** |
+| Répartition round robin à travers le pare-feu (9 requêtes) | web1 : 3 · web2 : 3 · web3 : 3 |
+| Reprise après `docker restart lb1` | VIP de nouveau joignable (HTTP 200) 2 s après le redémarrage |
+| `deploy.sh v1 --no-build` depuis un environnement vide (3 essais) | 12,40 s · 11,33 s · 10,00 s → **11,2 s ± 1,2 s** |
+| `destroy.sh` | 7,4 s (1 essai) |
+| Mémoire du socle V1 au repos (11 conteneurs) | 57 Mio |
+| Taille des images | web 119 Mo · client 40,5 Mo · fw 20,6 Mo · netagent 288 Mo · exporter 17,2 Mo |
+
+### Autres blocs, à compléter par chaque responsable
+
+| Mesure | Responsable | V0 | V1 |
+| ------ | ----------- | -- | -- |
+| Débit (requêtes/s), campagnes C1 à C3 | E | à mesurer | à mesurer |
+| Latence moyenne et p95 | E | à mesurer | à mesurer |
+| Taux d'erreur, disponibilité | E | à mesurer | à mesurer |
+| Comparaison des 4 stratégies de répartition | B | sans objet | à mesurer |
+| Temps de basculement VIP, pannes P1 à P4 | C | sans objet | à mesurer |
+| Requêtes perdues pendant le basculement | C | sans objet | à mesurer |
+| Délai d'intégration de web4 (C4), durée de vidange (C5) | D | sans objet | à mesurer |
+
+---
+
+## 13. Référence des commandes
+
+| Commande | Effet |
+| -------- | ----- |
+| `bash infra/deploy.sh v0` | déploie V0 |
+| `bash infra/deploy.sh v1` | déploie V1 et les blocs lb, ha et monitoring présents |
+| `bash infra/deploy.sh v1 --no-build` | idem, sans reconstruire les images |
+| `bash infra/deploy.sh v1 --save` | exporte aussi les images dans `infra/images/p9-images.tar` |
+| `docker load -i infra/images/p9-images.tar` | recharge les images sur une machine sans Internet |
+| `bash infra/destroy.sh` | supprime conteneurs et réseaux |
+| `bash infra/destroy.sh --all` | supprime aussi les images et les clés |
+| `bash infra/scripts/test_infra.sh v0` ou `v1` | vérifications automatiques |
+| `docker exec fw /fw/rules.sh v0` ou `v1` | change le mode du pare-feu |
+| `docker exec fw iptables -L FORWARD -v -n` | règles et compteurs du pare-feu |
+| `docker logs netagent` | journal des routes installées |
+| `docker exec -it admin ssh admin@10.0.3.21` | session SSH sur web1 |
+| `docker exec client1 curl -s http://10.0.2.10/whoami` | requête par la VIP |
+| `docker exec client1 tcpdump -i eth0 -w /tmp/c.pcap` puis `docker cp client1:/tmp/c.pcap .` | capture à ouvrir dans Wireshark |
+| `docker ps --format '{{.Names}}\t{{.Status}}'` | état des conteneurs |
+
+---
+
+## 14. Dépannage
+
+| Symptôme | Cause | Solution |
+| -------- | ----- | -------- |
+| `le démon Docker ne répond pas` | Docker Desktop n'est pas lancé | le lancer et attendre « Engine running » |
+| `Pool overlaps with other one on this address space` | un autre réseau Docker utilise déjà un `10.0.X.0/24` | `docker network ls`, puis `docker network rm <réseau>` sur le réseau en conflit |
+| `exec: "C:/Program Files/Git/..."` | Git Bash convertit les chemins `/xxx` | les scripts l'évitent ; en manuel : `export MSYS_NO_PATHCONV=1` |
+| `$'\r': command not found` | fichier `.sh` enregistré avec des fins de ligne Windows | `git config --global core.autocrlf false`, puis recloner |
+| `web1 : état unhealthy` | Nginx n'a pas démarré | `docker logs web1` |
+| Un conteneur ne joint pas une autre zone | route absente ou flux non autorisé | `docker logs netagent`, puis `docker exec fw iptables -L FORWARD -v -n` (le compteur de la dernière règle DROP augmente) |
+| `curl` vers la VIP expire en V1 | lb1/lb2 absents, ou VIP non posée | `docker ps`, puis `docker exec lb1 ip addr` pour voir si `10.0.2.10` est présente |
+| `Permission denied (publickey)` | clé absente ou régénérée | relancer `bash infra/deploy.sh v1` pour remonter la clé dans les serveurs |
+| Le port 9113 ne répond pas | exporter arrêté après une recréation du serveur | `docker restart web1-exporter` |
+
+---
+
+## 15. Structure du dépôt
+
+```
+.
+├── README.md                  ce document
+├── infra/                     Bloc A : socle réseau et service web
+│   ├── docker-compose.yml     réseaux, fw, netagent, web1-3, exporters, clients, admin
+│   ├── deploy.sh              déploiement V0 / V1 (BNF6)
+│   ├── destroy.sh             suppression complète
+│   ├── web/                   image Nginx + sshd : Dockerfile, conf, entrypoint
+│   ├── client/                image clients et admin : curl, wrk, iperf3, tcpdump, ssh
+│   ├── fw/rules.sh            règles du pare-feu inter-zones
+│   ├── netagent/              agent de routage inter-zones
+│   ├── scripts/test_infra.sh  vérifications automatiques (CSV)
+│   └── ssh/                   clés de l'administrateur (générées, hors Git)
+├── lb/                        Bloc B : HAProxy, 4 stratégies, set_strategy.sh
+├── ha/                        Bloc C : Keepalived, scripts de panne P1 à P4
+├── scale/                     Bloc D : scale.sh, scénarios C4 et C5
+├── monitoring/                Bloc E : Prometheus, Grafana, tableau de bord
+├── perf/                      Bloc E : scripts de charge C1 à C3, CSV bruts
+└── docs/
+    ├── schema-reseau.md       schéma et matrice des flux
+    └── rapport_partie_A.md    sections du rapport rédigées par A
+```
+
+---
+
+## 16. Équipe et répartition
+
+Il n'y a pas de chef de projet : chaque membre est le responsable technique de son bloc et rédige ses propres sections.
+
+| Membre | Bloc | Dossier | Statut | Tâches transverses |
+| ------ | ---- | ------- | ------ | ------------------ |
+| **A** | Infrastructure, réseau, service web, sécurité SSH | `infra/` | ✅ livré et testé | résumé et introduction du rapport ; test du README sur machine vierge ; export et impression |
+| **B** | Load balancing HAProxy, 4 stratégies, health checks | `lb/` | à intégrer | concepts fondamentaux ; partie HAProxy de la vidéo |
+| **C** | Haute disponibilité Keepalived/VRRP, pannes P1 à P4, split-brain | `ha/` | à intégrer | travaux connexes ; partie bascule VIP de la vidéo |
+| **D** | Scaling manuel `scale.sh`, scénarios C4 et C5 | `scale/` | à intégrer | discussion et conclusion ; démo `scale.sh add web4` |
+| **E** | Supervision Prometheus et Grafana, campagnes C1 à C3, V0 vs V1 | `monitoring/`, `perf/` | à intégrer | montage de la vidéo pitch ; partie Grafana de la vidéo |
+
+### Livrables de la remise finale
+
+| Livrable | Contenu | Où |
+| -------- | ------- | -- |
+| README | ce document (installation et exécution pas à pas) | dépôt + Drive |
+| Vidéo d'installation et de tests | 10 min max : installation puis fonctionnalités | Drive |
+| Vidéo pitch | 3 min max | Drive |
+| Rapport scientifique | 25 pages max, Word ou PDF, plus une version papier | Drive + papier |
+
+---
+
+## 17. Règles Git de l'équipe
+
+- **Un dossier par membre** : chacun ne modifie que son dossier, ce qui évite presque tous les conflits.
+- **Une branche par membre** (`branche-A`, `branche-B`, ...), fusionnée dans `main` seulement quand le bloc fonctionne avec `bash infra/deploy.sh v1`.
+- **Messages de commit clairs**, préfixés par le bloc : `lb: ajout stratégie leastconn`, `ha: script fail_lb.sh`.
+- **Jamais de mot de passe ni de clé dans Git** : utiliser un fichier `.env`, qui est exclu par `.gitignore`.
+- **Vidéos et captures lourdes sur le Drive**, pas dans Git.
