@@ -139,7 +139,7 @@ Une version texte du schéma, imprimable, est dans [docs/schema-reseau.md](docs/
 | Port | Service | Où |
 | ---- | ------- | -- |
 | 80 | HTTP | VIP, lb1, lb2, serveurs web |
-| 22 | SSH (clé uniquement) | serveurs web, répartiteurs |
+| 22 | SSH (clé uniquement) | serveurs web (sshd inclus dans l'image) ; le pare-feu autorise aussi la zone lb si B ou C y installent sshd |
 | 8404 | statistiques HAProxy (`/stats`) | lb1, lb2 |
 | 9113 | exporter Prometheus Nginx | chaque serveur web |
 | 9090 | Prometheus | 10.0.4.31 |
@@ -408,7 +408,9 @@ docker exec admin ssh admin@10.0.3.22 hostname   # commande à distance -> web2
 | lb1 | 10.0.2 et 10.0.3 | `10.0.1.0/24`, `10.0.4.0/24` via `10.0.2.254` |
 | prometheus | 10.0.4 | `10.0.1.0/24`, `10.0.2.0/24`, `10.0.3.0/24` via `10.0.4.254` |
 
-Un balayage complet toutes les 15 s sert de filet de sécurité. Les exporters, qui partagent la pile réseau de leur serveur, sont ignorés.
+Un balayage complet toutes les 15 s sert de filet de sécurité.
+
+**Exporters.** Un exporter partage la pile réseau de son serveur. Quand le serveur redémarre (panne P1 ou P4 de C), sa pile réseau est recréée et l'exporter resterait attaché à l'ancienne, devenue vide : Prometheus ne verrait plus jamais ce serveur. `netagent` détecte ce cas et relance l'exporter automatiquement (testé : `nginx_up 1` de nouveau après `docker stop web2 && docker start web2`).
 
 **Conséquence pour l'équipe : aucune configuration de route à faire.** Un `docker restart lb1` (pannes de C) ou un `scale.sh add web4` (D) récupère ses routes automatiquement.
 
@@ -448,17 +450,17 @@ services:
   lb1:
     image: ...                 # votre image HAProxy + Keepalived
     container_name: lb1
-    cap_add: [NET_ADMIN]       # nécessaire pour que Keepalived pose la VIP
+    cap_add: [NET_ADMIN, NET_RAW]   # Keepalived : poser la VIP et émettre VRRP
     networks:
-      net_lb:  { ipv4_address: 10.0.2.11 }
-      net_web: { ipv4_address: 10.0.3.11 }
+      net_lb:  { ipv4_address: 10.0.2.11, interface_name: eth0 }
+      net_web: { ipv4_address: 10.0.3.11, interface_name: eth1 }
   lb2:
     image: ...
     container_name: lb2
-    cap_add: [NET_ADMIN]
+    cap_add: [NET_ADMIN, NET_RAW]
     networks:
-      net_lb:  { ipv4_address: 10.0.2.12 }
-      net_web: { ipv4_address: 10.0.3.12 }
+      net_lb:  { ipv4_address: 10.0.2.12, interface_name: eth0 }
+      net_web: { ipv4_address: 10.0.3.12, interface_name: eth1 }
 ```
 
 ```yaml
@@ -582,7 +584,7 @@ Retrait : `docker rm -f web4 web4-exporter`, après la vidange côté HAProxy.
 | Un conteneur ne joint pas une autre zone | route absente ou flux non autorisé | `docker logs netagent`, puis `docker exec fw iptables -L FORWARD -v -n` (le compteur de la dernière règle DROP augmente) |
 | `curl` vers la VIP expire en V1 | lb1/lb2 absents, ou VIP non posée | `docker ps`, puis `docker exec lb1 ip addr` pour voir si `10.0.2.10` est présente |
 | `Permission denied (publickey)` | clé absente ou régénérée | relancer `bash infra/deploy.sh v1` pour remonter la clé dans les serveurs |
-| Le port 9113 ne répond pas | exporter arrêté après une recréation du serveur | `docker restart web1-exporter` |
+| Le port 9113 ne répond pas | exporter relancé par netagent après le redémarrage de son serveur (environ 1 s) | attendre 2 s ; sinon `docker logs netagent` puis `docker restart web1-exporter` |
 
 ---
 

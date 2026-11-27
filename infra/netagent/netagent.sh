@@ -50,6 +50,21 @@ apply() {
     done
 }
 
+# Un exporter partage la pile réseau de son serveur (network_mode container:).
+# Si le serveur redémarre, sa pile réseau est recréée et l'exporter reste
+# attaché à l'ancienne, devenue vide : on le relance pour qu'il la rejoigne.
+restart_dependents() {
+    id=$(docker inspect -f '{{.Id}}' "$1" 2>/dev/null) || return 0
+    name=$(docker inspect -f '{{.Name}}' "$1" | sed 's#^/##')
+    for d in $(docker ps -aq); do
+        m=$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$d" 2>/dev/null)
+        if [ "$m" = "container:$id" ] || [ "$m" = "container:$name" ]; then
+            dn=$(docker inspect -f '{{.Name}}' "$d" | sed 's#^/##')
+            docker restart "$d" >/dev/null 2>&1 && log "$dn relancé (pile réseau de $name recréée)"
+        fi
+    done
+}
+
 scan() { for c in $(docker ps -q); do apply "$c"; done; }
 
 log "démarrage"
@@ -61,7 +76,7 @@ docker events \
     --filter type=network --filter event=connect \
     --format '{{.Type}} {{.Actor.ID}} {{index .Actor.Attributes "container"}}' |
 while read -r type id cont; do
-    if [ "$type" = "network" ]; then apply "$cont"; else apply "$id"; fi
+    if [ "$type" = "network" ]; then apply "$cont"; else apply "$id"; restart_dependents "$id"; fi
 done &
 
 # 2) Conteneurs déjà en marche, puis filet de sécurité toutes les 15 s
