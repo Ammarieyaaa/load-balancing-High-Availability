@@ -4,30 +4,38 @@ services:
     container_name: web1
     volumes:
       - ./nginx/web1:/usr/share/nginx/html:ro
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
     networks:
-      - lb-network
+      lb-network:
+        ipv4_address: 10.0.3.21
 
   web2:
     image: nginx:alpine
     container_name: web2
     volumes:
       - ./nginx/web2:/usr/share/nginx/html:ro
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
     networks:
-      - lb-network
+      lb-network:
+        ipv4_address: 10.0.3.22
 
   web3:
     image: nginx:alpine
     container_name: web3
     volumes:
       - ./nginx/web3:/usr/share/nginx/html:ro
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
     networks:
-      - lb-network
+      lb-network:
+        ipv4_address: 10.0.3.23
 
   haproxy:
     image: haproxy:alpine
     container_name: haproxy
+    environment:
+      - STATS_PASS=${STATS_PASS:?Définir STATS_PASS dans docker/.env}
     ports:
-      - "8080:8080"
+      - "8080:80"
       - "8404:8404"
     volumes:
       - ../haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
@@ -42,5 +50,9 @@ services:
 networks:
   lb-network:
     driver: bridge
+    ipam:
+      config:
+        - subnet: 10.0.3.0/24
+
 volumes:
   haproxy-state:
