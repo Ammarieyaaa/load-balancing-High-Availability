@@ -143,3 +143,5 @@ Mesure depuis client1 (10.0.1.21) vers la VIP 10.0.2.10 à travers fw, `measure.
   La réintégration sous charge (4,0 s) est plus longue qu'en P1 sans charge (2,5 s) ; cause non isolée.
   Kit isolé pour mémoire : détection 7,72 ± 0,90 s, réintégration 3,27 s, 58 ± 7 requêtes lentes.
 
+
+Note : les fichiers `results/kit-isole/P2kill_V1_1.csv` et `results/P2haproxy_int_1.csv` ont été écrasés par une mesure ultérieure ; les valeurs de ces deux essais (4,25 s et 4,61 s) proviennent de la sortie de `analyze.sh` relevée au moment du test.
