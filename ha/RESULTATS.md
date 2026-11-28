@@ -143,7 +143,3 @@ Mesure depuis client1 (10.0.1.21) vers la VIP 10.0.2.10 à travers fw, `measure.
   La réintégration sous charge (4,0 s) est plus longue qu'en P1 sans charge (2,5 s) ; cause non isolée.
   Kit isolé pour mémoire : détection 7,72 ± 0,90 s, réintégration 3,27 s, 58 ± 7 requêtes lentes.
 
-## À faire
-- Section README du bloc (configuration Keepalived, exécution des tests de panne), sections du rapport (Haute disponibilité, Résultats des pannes, Limites).
-- Revalider 1 essai de chaque type avec la configuration HAProxy finale du bloc B une fois alignée (voir `ha/haproxy.cfg`).
-- Pousser sur GitHub (branche-C) après vérification ; supprimer cette section si elle ne doit pas figurer dans le dépôt.
