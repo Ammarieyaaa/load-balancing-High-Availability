@@ -18,3 +18,4 @@ infra/results/
 # Systèmes
 .DS_Store
 Thumbs.db
+perf/results/test_*
