@@ -1,0 +1,59 @@
+# =============================================================================
+# Projet 9 - Bloc C : répartiteurs lb1 / lb2 (HAProxy + Keepalived dans le MÊME conteneur)
+# Lancé automatiquement par infra/deploy.sh v1 (BLOCKS="lb ha monitoring").
+# Rejoint les réseaux du bloc A (external). Pas de "restart:" : les tests de panne
+# (docker kill lb1) ne doivent pas être annulés par un redémarrage automatique.
+# La configuration HAProxy est celle du bloc B (voir haproxy.cfg, à aligner avec lb/membre-B...).
+# Mots de passe (jamais dans Git) : AUTH_PASS (VRRP, 8 caracteres max) et STATS_PASS (page /stats de HAProxy),
+# definis dans ha/.env (exclu de Git, modele : ha/.env.example).
+# =============================================================================
+name: p9-ha
+
+networks:
+  net_lb:
+    external: true
+    name: net_lb
+  net_web:
+    external: true
+    name: net_web
+
+x-lb: &lb
+  cap_add: [NET_ADMIN, NET_RAW]          # indispensable pour poser la VIP
+  volumes:
+    - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    - ./captures:/captures
+
+services:
+  lb1:
+    <<: *lb
+    image: p9/lb1:1.0
+    build: ./lb
+    container_name: lb1
+    hostname: lb1
+    environment:
+      STATE: MASTER
+      PRIORITY: "101"
+      MY_IP: 10.0.2.11
+      PEER_IP: 10.0.2.12
+      AUTH_PASS: ${AUTH_PASS:?AUTH_PASS manquant, voir ha/.env.example}
+      STATS_PASS: ${STATS_PASS:?STATS_PASS manquant, voir ha/.env.example}
+    networks:
+      net_lb:  { ipv4_address: 10.0.2.11 }
+      net_web: { ipv4_address: 10.0.3.11 }
+
+  lb2:
+    <<: *lb
+    image: p9/lb2:1.0                    # même Dockerfile, autre étiquette (évite une construction parallèle de la même image)
+    build: ./lb
+    container_name: lb2
+    hostname: lb2
+    environment:
+      STATE: BACKUP
+      PRIORITY: "100"
+      MY_IP: 10.0.2.12
+      PEER_IP: 10.0.2.11
+      AUTH_PASS: ${AUTH_PASS:?AUTH_PASS manquant, voir ha/.env.example}
+      STATS_PASS: ${STATS_PASS:?STATS_PASS manquant, voir ha/.env.example}
+    networks:
+      net_lb:  { ipv4_address: 10.0.2.12 }
+      net_web: { ipv4_address: 10.0.3.12 }
