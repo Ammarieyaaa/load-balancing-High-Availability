@@ -53,11 +53,27 @@ docker info >/dev/null 2>&1   || fail "le démon Docker ne répond pas (Docker D
 docker compose version >/dev/null 2>&1 || fail "docker compose v2 introuvable"
 ok "Docker $(docker version --format '{{.Server.Version}}'), $(docker compose version --short)"
 
+# Docker Engine installé directement sous Linux/WSL (pas Docker Desktop) :
+# avec bridge-nf-call-iptables=1, la VIP ne répond pas aux clients
+# (observé par le bloc C). Voir README, Dépannage. On prévient sans rien changer.
+BRNF=/proc/sys/net/bridge/bridge-nf-call-iptables
+if [ -r "$BRNF" ] && [ "$(cat "$BRNF")" = 1 ] \
+   && [ "$(docker info --format '{{.OperatingSystem}}')" != "Docker Desktop" ]; then
+    printf '    \033[33mATTENTION\033[0m Docker Engine natif avec bridge-nf-call-iptables=1 :\n'
+    printf '              si la VIP ne répond pas, lancer : sudo sysctl -w net.bridge.bridge-nf-call-iptables=0\n'
+fi
+
 # --- 2. Images ----------------------------------------------------------------
 say "2/6 Images (p9/web, p9/client, p9/fw, p9/netagent)"
 if [ "$BUILD" = 1 ]; then
-    "${COMPOSE[@]}" --profile v1 --profile tools build
-    "${COMPOSE[@]}" --profile v1 pull --ignore-buildable --quiet web1-exporter || true
+    # Une seule construction par image, l'une après l'autre : plusieurs services
+    # partagent la même image (web1-3 -> p9/web, client1-2/admin/keygen ->
+    # p9/client). Les construire en parallèle peut échouer avec
+    # « image p9/web:1.0 already exists » (signalé sur Docker 29).
+    for svc in web1 client1 fw netagent; do
+        "${COMPOSE[@]}" build "$svc"
+    done
+    docker pull -q nginx/nginx-prometheus-exporter:1.3.0 >/dev/null
 fi
 ok "images prêtes"
 if [ "$SAVE" = 1 ]; then
@@ -90,6 +106,10 @@ if [ "$VERSION" = v1 ]; then
     for b in $BLOCKS; do
         f="../$b/docker-compose.yml"
         if [ -f "$f" ]; then
+            # Un bloc qui fournit un .env.example a besoin de son .env (mots de passe)
+            if [ -f "../$b/.env.example" ] && [ ! -f "../$b/.env" ]; then
+                fail "$b/.env manquant : cp $b/.env.example $b/.env puis renseigner les mots de passe"
+            fi
             docker compose -f "$f" up -d
             ok "$b/ lancé"
         else
