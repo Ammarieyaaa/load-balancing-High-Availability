@@ -1,9 +1,4 @@
 #!/bin/bash
-# Usage : ./set_strategy.sh {roundrobin|leastconn|source|weighted} [conteneur]
-#   conteneur : haproxy (défaut), lb1, lb2, ...
-# Variables optionnelles :
-#   STRATEGIES_DIR : dossier des fichiers de stratégie (défaut : haproxy/strategies)
-#   ACTIVE_CONFIG  : chemin du haproxy.cfg actif sur l'hôte (détecté automatiquement sinon)
 
 PROJECT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 STRATEGY="$1"
