@@ -1,7 +1,5 @@
 # Bloc C : haute disponibilité et tests de panne
 
-**Responsable : membre C**
-
 Ce bloc fournit les deux répartiteurs `lb1` et `lb2` (HAProxy + Keepalived dans le même conteneur), qui se partagent l'adresse virtuelle **VIP 10.0.2.10** : `lb1` la porte, `lb2` la reprend en moins de 5 s s'il tombe (BNF2). Il contient aussi les scripts de panne et de mesure, et les résultats des tests (P1 à P4, split-brain).
 
 La configuration de HAProxy est celle du bloc B (voir `lb/membre-B-load-balancing/`). `ha/haproxy.cfg` en est une **copie d'intégration** (voir [section 3](#3-haproxy-copie-dintégration)).
