@@ -160,6 +160,7 @@ Si Docker est déjà installé :
 git clone https://github.com/Ammarieyaaa/load-balancing-High-Availability.git
 cd load-balancing-High-Availability
 
+cp ha/.env.example ha/.env              # puis éditer AUTH_PASS (8 caractères max) et STATS_PASS
 bash infra/deploy.sh v1                 # déploie tout (environ 10 s une fois les images construites)
 bash infra/scripts/test_infra.sh v1     # 33 vérifications automatiques
 docker exec client1 curl -s http://10.0.2.10/whoami    # passe par la VIP (nécessite lb/ et ha/)
@@ -238,7 +239,7 @@ Le script exécute 6 étapes et affiche `OK` pour chacune :
 | Étape | Ce qui se passe |
 | ----- | --------------- |
 | 1/6 Prérequis | vérifie que `docker` et `docker compose` répondent |
-| 2/6 Images | construit `p9/web`, `p9/client`, `p9/fw`, `p9/netagent` et télécharge l'exporter (2 à 3 min au premier lancement, quelques secondes ensuite grâce au cache) |
+| 2/6 Images | construit `p9/web`, `p9/client`, `p9/fw`, `p9/netagent` **une par une** (les construire en parallèle peut échouer), puis télécharge l'exporter. Compter 2 à 3 min au premier lancement, quelques secondes ensuite grâce au cache |
 | 3/6 Clés SSH | génère la paire de clés Ed25519 de l'administrateur dans `infra/ssh/`, si elle n'existe pas encore |
 | 4/6 Socle | crée les 4 réseaux, démarre `fw`, `netagent`, `web1`, `web1-exporter`, `client1`, `admin`, puis passe le pare-feu en mode `v0` |
 | 5/6 Blocs | non utilisé en V0 |
@@ -252,6 +253,17 @@ docker exec client1 curl -s http://10.0.3.21/whoami
 ```
 
 ### 6.2 V1 : la solution
+
+Le bloc `ha/` (lb1 et lb2) lit ses mots de passe dans un fichier `ha/.env`, qui n'est pas dans Git. Il faut le créer une fois :
+
+```bash
+cp ha/.env.example ha/.env
+# éditer ha/.env :
+#   AUTH_PASS  = mot de passe VRRP partagé par lb1 et lb2 (8 caractères au maximum)
+#   STATS_PASS = mot de passe de la page /stats de HAProxy (utilisateur admin)
+```
+
+Sans ce fichier, `deploy.sh` s'arrête avec le message `ha/.env manquant`. Ensuite :
 
 ```bash
 bash infra/deploy.sh v1
@@ -583,6 +595,9 @@ Retrait : `docker rm -f web4 web4-exporter`, après la vidange côté HAProxy.
 | `web1 : état unhealthy` | Nginx n'a pas démarré | `docker logs web1` |
 | Un conteneur ne joint pas une autre zone | route absente ou flux non autorisé | `docker logs netagent`, puis `docker exec fw iptables -L FORWARD -v -n` (le compteur de la dernière règle DROP augmente) |
 | `curl` vers la VIP expire en V1 | lb1/lb2 absents, ou VIP non posée | `docker ps`, puis `docker exec lb1 ip addr` pour voir si `10.0.2.10` est présente |
+| `curl` vers la VIP expire alors que lb1 porte bien la VIP (**Docker Engine installé directement sous Linux ou WSL**, pas Docker Desktop) | le filtrage du pont Linux (`br_netfilter`) applique les règles iptables de l'hôte au trafic qui passe par le pare-feu `fw` | `sudo sysctl -w net.bridge.bridge-nf-call-iptables=0`. Ce réglage concerne toute la machine et disparaît au redémarrage. Constaté par le bloc C ; Docker Desktop n'est pas concerné (vérifié). `deploy.sh` affiche un avertissement quand il détecte ce cas |
+| `image p9/web:1.0 already exists` pendant la construction | ancienne version de `deploy.sh` qui construisait la même image en parallèle | mettre à jour le dépôt (`git pull`) : les images sont maintenant construites une par une |
+| `ha/.env manquant` | le fichier des mots de passe du bloc C n'a pas été créé | `cp ha/.env.example ha/.env` puis l'éditer |
 | `Permission denied (publickey)` | clé absente ou régénérée | relancer `bash infra/deploy.sh v1` pour remonter la clé dans les serveurs |
 | Le port 9113 ne répond pas | exporter relancé par netagent après le redémarrage de son serveur (environ 1 s) | attendre 2 s ; sinon `docker logs netagent` puis `docker restart web1-exporter` |
 
