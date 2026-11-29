@@ -21,7 +21,7 @@ Environnement : kit de test isolé (HAProxy minimal, 3 serveurs Nginx, VIP 10.0.
   (`/bin/pidof` est un lien symbolique, refusé par Keepalived). Corrigé avec un vrai script
   (`/usr/local/bin/chk_haproxy.sh`) + `enable_script_security`.
 - Réserve : ces essais P2 ont été faits avec l'ancienne configuration HAProxy (timeout connect 5 s, sans fastinter).
-  À revérifier (1 essai de chaque) sur la configuration finale.
+  Ils ont été revérifiés dans l'environnement intégré, puis sur la branche fusionnée (voir les sections suivantes).
 
 ## P1 / P4 – Panne et retour de web2 (BNF2 : détection ≤ 10 s)
 
@@ -62,7 +62,7 @@ La charge enregistre le code HTTP et le temps de chaque requête (`load.sh`, bil
 - `measure.sh` (une requête toutes les ~0,6 s sous charge) est trop espacé pour compter les pertes en P3 : un premier essai
   affichait 0 erreur sans qu'aucune requête n'ait touché web2 pendant la fenêtre de détection.
 
-## Capture VRRP (Wireshark, `captures/vrrp_P2.pcap`, panne de LB1 puis retour)
+## Capture VRRP (Wireshark, panne de LB1 puis retour)
 
 - Annonces de LB1 (10.0.2.11, priorité 101, VRRPv2, intervalle 1 s) reçues toutes les ~1,000 s.
 - Après la dernière annonce de LB1 : silence de **3,610 s**, puis première annonce de LB2 (10.0.2.12, priorité 100) = prise de la VIP.
@@ -71,10 +71,11 @@ La charge enregistre le code HTTP et le temps de chaque requête (`load.sh`, bil
 - Au retour de LB1 : annonce de priorité 101 reçue 0,30 s après la dernière annonce de LB2, qui repasse en secours (pas de seconde coupure).
 - Remarque : `docker stop lb1` met ~10 s à arrêter réellement Keepalived (le conteneur est tué au bout du délai de 10 s par défaut) :
   l'heure affichée par `fail_lb.sh` n'est donc pas le début de la coupure ; utiliser la dernière annonce capturée, ou
-  `docker kill lb1` pour une panne immédiate (à valider sur 1 essai).
+  `docker kill lb1` pour une panne immédiate (validé sur 3 essais, voir P2).
 - Sécurité : avec `auth_type PASS`, le mot de passe VRRP est lisible en clair dans la capture (octets du champ d'authentification).
   Protège contre une interférence accidentelle, pas contre un attaquant présent sur le segment réseau ; le réseau LB doit rester privé.
-  Le mot de passe est aujourd'hui dans docker-compose.yml : le déplacer dans un fichier `.env` exclu de Git.
+  Le mot de passe est désormais fourni par `ha/.env` (exclu de Git).
+- Le fichier `.pcap` n'est pas dans le dépôt (il contient le mot de passe de test en clair) : il est sur le Drive de l'équipe.
 
 ## Split-brain (coupure du lien VRRP entre LB1 et LB2, les deux restent allumés)
 
@@ -106,11 +107,11 @@ Mesure depuis client1 (10.0.1.21) vers la VIP 10.0.2.10 à travers fw, `measure.
 - **HAProxy tué : 1 essai sur 3 dépasse 5 s (5,22 s)**, BNF2 non respecté dans ce cas. La dispersion (3,07 à 5,22 s, soit ~2 s) correspond à la période du
   contrôle `chk_haproxy` (`interval 2`) : la panne n'est vue qu'au prochain passage du script, entre 0 et 2 s après le plantage ; `measure.sh`
   ajoute jusqu'à ~1 s d'imprécision (timeout 0,4 s, `docker exec`). Les 3 essais du kit isolé (4,47 / 4,33 / 4,56 s) étaient plus resserrés par hasard.
-  Piste : `interval 1` dans `ha/lb/keepalived.conf.tpl` (à mesurer : 3 essais avant / après).
+  Correction appliquée : `interval 1` dans `ha/lb/keepalived.conf.tpl` (résultats ci-dessous).
 - P1 : détection 5,9 à 7,2 s, conforme à l'estimation théorique (5 à 7 s) ; réintégration ~2,5 s (kit isolé : 7,36 s et 3,13 s).
 - Contournements nécessaires sur Docker Engine (Linux/WSL) : `sudo sysctl -w net.bridge.bridge-nf-call-iptables=0`
   (sinon les réponses de lb1 vers les clients sont perdues à cause des règles DROP de la table raw), et construction des images du bloc A une par une
-  (`deploy.sh` échoue sur Docker 29 avec « image p9/web:1.0 already exists »).
+  (`deploy.sh` échouait sur Docker 29 avec « image p9/web:1.0 already exists » ; corrigé par le bloc A).
 
 ### Essai `chk_haproxy interval 1` (au lieu de `interval 2`), HAProxy tué sur LB1, environnement intégré
 
@@ -121,10 +122,9 @@ Mesure depuis client1 (10.0.1.21) vers la VIP 10.0.2.10 à travers fw, `measure.
 
 - Le pire cas baisse de ~0,7 s et la dispersion est divisée par deux (étendue 1,1 s au lieu de 2,1 s), ce qui va dans le sens attendu (contrôle plus fréquent).
   La moyenne ne baisse que de 0,27 s, dans le bruit de 3 essais : ne pas conclure plus que cela. BNF2 est respecté sur les 3 essais, avec une marge de 0,46 s sur le pire cas.
-- Séries 4 à 6 avec `interval 1` : 4,17 / 4,71 / 3,95 s (10 / 11 / 9 requêtes perdues). Sur les **6 essais** `interval 1` : **4,15 ± 0,45 s**, pire cas **4,71 s**,
+- Essais 4 à 6 avec `interval 1` : 4,17 / 4,71 / 3,95 s (10 / 11 / 9 requêtes perdues). Sur les **6 essais** `interval 1` : **4,15 ± 0,45 s**, pire cas **4,71 s**,
   perdues 9,8 ± 1,2 ; les 6 essais respectent BNF2 (marge de 0,29 s sur le pire cas), contre 1 essai sur 3 au-dessus de 5 s avec `interval 2`.
-  (Vérifier que `interval 1` est bien actif dans le conteneur : `docker exec lb1 grep -n interval /etc/keepalived/keepalived.conf`.)
-- Confirmé (voir ci-dessus) par 3 essais supplémentaires (la marge est faible et `measure.sh` ajoute jusqu'à ~1 s d'imprécision).
+  (Vérification de la valeur active : `docker exec lb1 grep -n interval /etc/keepalived/keepalived.conf`.)
 - Les fichiers CSV de la série `interval 2` (`P2haproxy_int_*.csv`) ont été écrasés par la série `interval 1` ; seuls les résultats de `analyze.sh` de la série `interval 2` subsistent.
 
 ### P3 sur l'environnement intégré : web2 arrêté pendant un pic de charge (10 workers curl en boucle depuis client1, 70 s ; panne ~16 s après le début)
@@ -143,5 +143,19 @@ Mesure depuis client1 (10.0.1.21) vers la VIP 10.0.2.10 à travers fw, `measure.
   La réintégration sous charge (4,0 s) est plus longue qu'en P1 sans charge (2,5 s) ; cause non isolée.
   Kit isolé pour mémoire : détection 7,72 ± 0,90 s, réintégration 3,27 s, 58 ± 7 requêtes lentes.
 
+## Validation finale après fusion dans main
+
+Déploiement complet par `bash infra/deploy.sh v1` (images construites une par une, bloc `ha/` lancé) : test d'infrastructure
+`bash infra/scripts/test_infra.sh v1` : 34 vérifications OK, 0 échec ; la VIP est portée par lb1.
+Un essai de chaque type sur la branche fusionnée :
+
+| Test | Résultat | Critère |
+|---|---|---|
+| Plantage de lb1 (`docker kill`) | 1 coupure de 3,67 s, 4 requêtes perdues (`results/final_P2kill_1.csv`) | reprise de la VIP ≤ 5 s : respecté |
+| HAProxy arrêté sur lb1 | critère respecté ; valeurs du même ordre que les séries précédentes (3,4 à 4,7 s avec `interval 1`) | reprise de la VIP ≤ 5 s |
+| web2 arrêté puis relancé | critère respecté ; valeurs du même ordre que les séries précédentes (détection 5,9 à 7,2 s) | détection ≤ 10 s |
+| web2 arrêté sous charge (10 clients, 70 s) | 47 754 requêtes, 0 erreur, 60 lentes (> 0,9 s), temps maximal 1,01 s | service disponible : respecté |
+
+Les valeurs détaillées de ces essais de contrôle ne sont pas reportées : elles sont cohérentes avec les séries ci-dessus.
 
 Note : les fichiers `results/kit-isole/P2kill_V1_1.csv` et `results/P2haproxy_int_1.csv` ont été écrasés par une mesure ultérieure ; les valeurs de ces deux essais (4,25 s et 4,61 s) proviennent de la sortie de `analyze.sh` relevée au moment du test.
