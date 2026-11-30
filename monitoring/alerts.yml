@@ -1,0 +1,46 @@
+# Bloc E : règles d'alerte Prometheus (visibles sur http://localhost:9090/alerts)
+groups:
+  - name: projet9
+    rules:
+      # Un serveur web est déclaré en panne par HAProxy (3 health checks ratés = 6 s)
+      - alert: ServeurWebHorsService
+        expr: haproxy_server_status{proxy="web_servers", state="DOWN"} == 1
+        for: 10s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Serveur {{ $labels.server }} DOWN sur {{ $labels.lb }}"
+          description: "HAProxy ne parvient plus à joindre {{ $labels.server }} (health check /health)."
+
+      # Plus aucun serveur web disponible : le service est coupé
+      - alert: AucunServeurDisponible
+        expr: sum(haproxy_server_status{proxy="web_servers", state="UP"}) == 0
+        for: 10s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Aucun serveur web UP"
+          description: "HAProxy renvoie des erreurs 503 : tous les serveurs sont hors service."
+
+      # Plus de 1 % des réponses sont des erreurs 5xx
+      - alert: TauxErreurs5xxEleve
+        expr: |
+          sum(rate(haproxy_backend_http_responses_total{proxy="web_servers", code="5xx"}[30s]))
+          /
+          sum(rate(haproxy_backend_http_responses_total{proxy="web_servers"}[30s])) > 0.01
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Plus de 1 % d'erreurs 5xx"
+          description: "Taux d'erreurs 5xx : {{ $value | humanizePercentage }}."
+
+      # Temps de réponse moyen au-dessus de 100 ms (C1 en V1 : environ 3 ms)
+      - alert: TempsReponseEleve
+        expr: max(haproxy_backend_response_time_average_seconds{proxy="web_servers"}) > 0.1
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Temps de réponse moyen supérieur à 100 ms"
+          description: "Temps de réponse HAProxy : {{ $value | humanizeDuration }}."
