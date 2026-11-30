@@ -666,6 +666,111 @@ Les cas généraux (VIP qui ne répond pas sous Docker Engine, construction des 
 | `vip.sh` n'affiche rien | Keepalived n'a pas posé la VIP | `docker logs lb1`, vérifier `cap_add: NET_ADMIN` |
 | `watch_web.sh` affiche `web2 : ?` | mot de passe `/stats` absent ou faux | vérifier `STATS_PASS` dans `ha/.env` |
 
+### 11.4 Bloc E : supervision et performance
+
+Le bloc E fournit la **supervision** (Prometheus, Grafana, alertes) et la **campagne de mesures** qui compare V0 (un seul serveur web) et V1 (HAProxy, Keepalived, trois serveurs) avec des scénarios de charge identiques. Les chiffres obtenus sont dans la [section 12](#12-résultats-mesurés) ; les graphiques et le tableau de synthèse sont dans `perf/graphs/`.
+
+#### Contenu des dossiers `monitoring/` et `perf/`
+
+```
+monitoring/
+├── docker-compose.yml       Prometheus (10.0.4.31) et Grafana (10.0.4.32), réseau net_sup de A en external
+├── prometheus.yml           collecte toutes les 5 s ; référence les règles d'alerte
+├── alerts.yml               4 règles d'alerte
+├── targets/web.json         cibles Nginx (fichier que scale.sh modifie)
+├── grafana/provisioning/    source de données et tableau de bord, chargés automatiquement
+└── .env.example             modèle des identifiants Grafana (copier en .env, jamais commité)
+perf/
+├── campagne.sh              enchaîne C1, C2, C3 sur la version déployée
+├── load.sh                  un scénario, une version, un essai
+├── report.lua               calcule le p95 pour wrk
+├── plot.py                  graphiques et tableau de synthèse
+├── results/                 CSV bruts (<scénario>_<version>_<essai>.csv)
+├── graphs/                  graphiques et synthèse.md / synthèse.csv
+└── preliminaire/            essais ayant servi à choisir la limite de CPU
+```
+
+#### Mise en route
+
+Prérequis : le socle du bloc A. En V1, `deploy.sh` lance aussi `monitoring/docker-compose.yml` (section 6.2) : le fichier `monitoring/.env` doit donc exister **avant** le déploiement.
+
+```bash
+cp monitoring/.env.example monitoring/.env    # puis éditer GRAFANA_PASSWORD (obligatoire)
+bash infra/deploy.sh v1                       # lance aussi Prometheus et Grafana
+docker compose -f monitoring/docker-compose.yml ps    # prometheus et grafana doivent être « Up »
+```
+
+En V0, `deploy.sh` ne lance pas les autres blocs : démarrer la supervision à la main.
+
+```bash
+bash infra/deploy.sh v0
+cd monitoring && docker compose up -d && cd ..
+```
+
+| Quoi | Adresse | Résultat attendu |
+|---|---|---|
+| Cibles Prometheus | http://localhost:9090/targets | V1 : 5 cibles UP (2 HAProxy, 3 Nginx). V0 : seule `10.0.3.21:9113` est UP, les autres sont DOWN (normal, elles n'existent pas) |
+| Alertes | http://localhost:9090/alerts | 4 règles, *Inactive* si tout va bien |
+| Tableau de bord | http://localhost:3000 (identifiants de `monitoring/.env`), tableau « Projet 9 - Supervision HAProxy et Nginx » | 9 panneaux : état des serveurs, débit, connexions, temps de réponse, erreurs |
+
+La source de données, le tableau de bord et les alertes se chargent seuls au démarrage. En V0, les panneaux HAProxy restent vides, car il n'y a pas de HAProxy.
+
+#### Campagne de mesures
+
+La même épreuve est jouée sur V0 et sur V1 ; seule la cible change (`10.0.3.21` pour V0, la VIP `10.0.2.10` pour V1). La charge part de `client1` avec `wrk`.
+
+| Scénario | Charge | Durée | Rôle |
+|---|---|---|---|
+| C1 | 10 connexions | 60 s | performance de référence |
+| C2 | 300 connexions | 30 s | pic de charge |
+| C3 | 5, 10, 25, 50, 100, 200, 400 puis 800 connexions | 20 s par palier, 5 s de pause | point de saturation |
+
+```bash
+bash perf/campagne.sh v1 3 2>&1 | tee perf/results/log_campagne_v1.txt     # 3 essais, environ 17 min
+python3 perf/plot.py                                                       # graphiques dans perf/graphs/
+```
+
+- **La version demandée doit être celle qui est déployée**, sinon le script s'arrête avec un message d'erreur.
+- **Limite de CPU.** Avant de mesurer, le script limite chaque serveur web à **0,5 CPU** (`docker update --cpus`), pour que le serveur web soit le facteur limitant et non la machine de test. Autre valeur : `CPUS=0.25 bash perf/campagne.sh v1 3`. La limite est perdue à chaque redéploiement ; le script la réapplique à chaque lancement.
+- **Essai rapide** (paliers de 5 s, fichiers préfixés `test_`, ignorés par Git) : `QUICK=1 bash perf/campagne.sh v1 1`.
+- **Pendant la mesure** : machine sur secteur, mise en veille désactivée, applications lourdes fermées, pas d'enregistrement d'écran.
+- **Refaire une campagne** : déplacer ou supprimer d'abord les anciens `perf/results/C?_<version>_*.csv`.
+- **Changer de version** : `bash infra/destroy.sh` (qui arrête aussi `monitoring/`, section 6.3), puis `bash infra/deploy.sh v0` ou `v1`.
+
+Les CSV ont les colonnes `horodatage,requetes,erreurs,latence,p95,rps,connexions` (latences en millisecondes, débit en requêtes par seconde). Les quatre premières sont celles du contrat d'interface.
+
+#### Alertes
+
+| Règle | Condition |
+|---|---|
+| `ServeurWebHorsService` | un serveur est DOWN depuis plus de 10 s |
+| `AucunServeurDisponible` | plus aucun serveur n'est UP |
+| `TauxErreurs5xxEleve` | plus de 1 % de réponses 5xx pendant 30 s |
+| `TempsReponseEleve` | temps de réponse moyen supérieur à 100 ms pendant 30 s |
+
+Vérification en V1 : `docker stop web2`, attendre environ 20 s, puis consulter http://localhost:9090/alerts (`ServeurWebHorsService` passe à *Firing*) ; `docker start web2` éteint l'alerte. Le retrait d'un serveur par `scale.sh` passe par DRAIN puis MAINT, jamais par DOWN : il ne déclenche pas d'alerte. Aucune notification n'est envoyée (pas d'Alertmanager) : les alertes se consultent sur cette page.
+
+#### Limites du bloc E
+
+- **Un seul hôte.** Le client de charge, le pare-feu, HAProxy et les serveurs partagent les mêmes processeurs. Avec chaque serveur web limité à 0,5 CPU, le rapport d'environ 3 entre V1 et V0 reflète surtout la capacité ajoutée (trois serveurs au lieu d'un) ; il ne mesure pas les performances absolues d'une machine dédiée.
+- **Erreurs de `wrk`.** Les erreurs relevées sont des délais dépassés (2 s) ; leur nombre est le plus souvent égal ou proche du nombre de connexions du palier. Leur cause n'est pas établie, et elles touchent V0 comme V1. Elles ne permettent pas de classer les deux versions : le taux est plus faible en V1 surtout parce que V1 traite environ trois fois plus de requêtes.
+- **Latence à faible charge.** L'écart de latence entre V0 et V1 y est très grand. La limite de CPU met le conteneur en pause par tranches de 100 ms, ce qui amplifie probablement l'écart (hypothèse non vérifiée) : à ne pas lire comme un gain propre à l'architecture.
+- **V1 en forte charge.** Le débit de V1 recule après son pic (environ 20 % de moins à 800 connexions qu'à 200). La cause n'a pas été identifiée.
+- **Disponibilité.** Les campagnes C1 à C3 ne mesurent pas un temps de service ; la continuité du service pendant une panne est mesurée par le bloc C (section 11.3).
+- **Ordre des mesures.** V1 a été mesuré avant V0, sans alternance : un effet d'ordre (échauffement de la machine, caches) n'est pas exclu.
+- **Historique.** Prometheus conserve 7 jours de données.
+
+#### Dépannage propre au bloc E
+
+| Symptôme | Cause probable | Solution |
+|---|---|---|
+| `required variable GRAFANA_PASSWORD is missing` | `monitoring/.env` n'existe pas | `cp monitoring/.env.example monitoring/.env`, puis renseigner le mot de passe |
+| `network net_sup declared as external, but could not be found` | le socle n'est pas déployé | `bash infra/deploy.sh v0` ou `v1` avant la supervision |
+| `ERREUR : ... ne répond pas. Déploie d'abord : ...` (`campagne.sh`) | la version demandée n'est pas celle qui est déployée | redéployer avec `bash infra/deploy.sh v0` ou `v1` |
+| Cibles Nginx `10.0.3.22` et `.23`, ou HAProxy, en DOWN avec V0 | normal : ces machines n'existent qu'en V1 | aucune |
+| Cibles DOWN alors que les conteneurs tournent | version déployée différente de celle attendue, ou route de Prometheus vers `fw` absente | `docker ps`, puis `docker logs netagent` |
+| Le tableau de bord n'apparaît pas | fichiers de `provisioning/` non chargés | `docker compose -f monitoring/docker-compose.yml restart grafana`, puis `docker logs grafana` |
+
 ---
 
 ## 12. Résultats mesurés
@@ -700,14 +805,24 @@ Les cas généraux (VIP qui ne répond pas sous Docker Engine, construction des 
 
 | Mesure | Responsable | V0 | V1 |
 | ------ | ----------- | -- | -- |
-| Débit (requêtes/s), campagnes C1 à C3 | E | à mesurer | à mesurer |
-| Latence moyenne et p95 | E | à mesurer | à mesurer |
-| Taux d'erreur, disponibilité | E | à mesurer | à mesurer |
+| Débit (requêtes/s), campagnes C1 à C3 | E | C1 : **4 557 ± 129** ; C2 : **5 386 ± 191** ; pic de C3 : 5 627 (à 100 connexions) | C1 : **13 003 ± 1 780** ; C2 : **17 297 ± 1 019** ; pic de C3 : 16 962 (à 200 connexions) |
+| Latence moyenne et p95 (ms) | E | C1 : 20,9 et 77,6 ; C2 : 57,0 et 101,4 | C1 : 3,0 et 18,6 ; C2 : 20,9 et 59,3 |
+| Taux d'erreur (délais dépassés de `wrk`), disponibilité | E | erreurs : 0,072 % des requêtes ; disponibilité : sans objet | erreurs : 0,034 % des requêtes ; continuité du service : voir bloc C (section 11.3) |
 | Comparaison des 4 stratégies de répartition | B | sans objet | à mesurer |
 | Temps de basculement VIP, pannes P1 à P4 | C | sans objet | plantage de lb1 : **3,33 ± 0,37 s** ; HAProxy tué : **4,15 ± 0,45 s** (exigence ≤ 5 s) ; détection d'un serveur en panne : **6,37 ± 0,72 s** (exigence ≤ 10 s) ; réintégration : 2,47 ± 0,52 s (détails : section 11.3) |
 | Requêtes perdues pendant le basculement | C | sans objet | plantage de lb1 : 3,7 ; HAProxy tué : 9,8 ; panne de web2 : 5,3 ; **0 erreur** sur ~136 500 requêtes sous charge (détails : section 11.3) |
 | Délai d'intégration de web4 (C4), durée de vidange (C5) | D | sans objet | à mesurer |
 
+Mesures du bloc E : moyenne ± écart-type sur 3 essais, serveurs web limités à 0,5 CPU, détails et graphiques dans `perf/graphs/` et à la [section 11.4](#114-bloc-e--supervision-et-performance). Le taux d'erreur ne classe pas les versions : voir les limites du bloc E.
+
+### Environnement de mesure du bloc E
+
+| Élément | Valeur |
+| ------- | ------ |
+| Processeur | AMD Ryzen 7 7435HS (8 cœurs, 16 processeurs logiques) |
+| Mémoire de l'hôte | 15,8 Go |
+| Ressources de WSL 2 | 8 processeurs logiques, 7,8 Gio de mémoire (limite fixée dans `.wslconfig`) |
+| Docker / Compose | 29.9.3 / 5.7.1 |
 ---
 
 ## 13. Référence des commandes
@@ -729,6 +844,9 @@ Les cas généraux (VIP qui ne répond pas sous Docker Engine, construction des 
 | `docker exec client1 curl -s http://10.0.2.10/whoami` | requête par la VIP |
 | `docker exec client1 tcpdump -i eth0 -w /tmp/c.pcap` puis `docker cp client1:/tmp/c.pcap .` | capture à ouvrir dans Wireshark |
 | `docker ps --format '{{.Names}}\t{{.Status}}'` | état des conteneurs |
+| `bash perf/campagne.sh v1 3` | campagne C1 à C3 (3 essais) sur la version déployée (`v0` ou `v1`) |
+| `python3 perf/plot.py` | graphiques et synthèse à partir de `perf/results/` |
+| `docker compose -f monitoring/docker-compose.yml up -d` | lance Prometheus et Grafana (automatique avec `deploy.sh v1`) |
 
 ---
 
