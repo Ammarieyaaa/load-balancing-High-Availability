@@ -1,0 +1,20 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  # Statistiques des deux répartiteurs HAProxy (bloc B)
+  - job_name: haproxy
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["10.0.2.11:8404"]
+        labels: { lb: lb1 }
+      - targets: ["10.0.2.12:8404"]
+        labels: { lb: lb2 }
+
+  # Exporters Nginx : liste dynamique, modifiée par scale.sh (bloc D)
+  - job_name: nginx
+    file_sd_configs:
+      - files:
+          - /etc/prometheus/targets/web.json
+        refresh_interval: 5s

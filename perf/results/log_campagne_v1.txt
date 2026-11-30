@@ -1,0 +1,53 @@
+== Limite CPU 0.5 sur les serveurs web ==
+  web1 : 0.5 CPU
+  web2 : 0.5 CPU
+  web3 : 0.5 CPU
+== C1 sur v1 (http://10.0.2.10/), run 1 ==
+  10 connexions -> 840160,20,3.002,18.659,14002.7
+Résultats : /home/mohamed_ali_frifita/projet9/perf/results/C1_v1_1.csv
+== C2 sur v1 (http://10.0.2.10/), run 1 ==
+  300 connexions -> 534908,300,20.483,59.239,17830.3
+Résultats : /home/mohamed_ali_frifita/projet9/perf/results/C2_v1_1.csv
+== C3 sur v1 (http://10.0.2.10/), run 1 ==
+  5 connexions -> 229764,4,0.471,0.591,11488.2
+  10 connexions -> 287275,7,2.272,14.648,14363.8
+  25 connexions -> 308155,24,5.596,29.878,15407.8
+  50 connexions -> 321554,0,6.706,28.851,16077.7
+  100 connexions -> 336154,0,9.894,36.947,16807.7
+  200 connexions -> 323126,180,16.047,49.331,16156.3
+  400 connexions -> 293060,399,29.778,72.131,14653.0
+  800 connexions -> 260561,0,61.180,106.905,13028.0
+Résultats : /home/mohamed_ali_frifita/projet9/perf/results/C3_v1_1.csv
+== C1 sur v1 (http://10.0.2.10/), run 2 ==
+  10 connexions -> 656873,20,2.982,18.762,10947.9
+Résultats : /home/mohamed_ali_frifita/projet9/perf/results/C1_v1_2.csv
+== C2 sur v1 (http://10.0.2.10/), run 2 ==
+  300 connexions -> 483633,300,21.609,59.380,16121.1
+Résultats : /home/mohamed_ali_frifita/projet9/perf/results/C2_v1_2.csv
+== C3 sur v1 (http://10.0.2.10/), run 2 ==
+  5 connexions -> 222620,4,0.542,0.653,11131.0
+  10 connexions -> 262739,8,2.290,15.888,13137.0
+  25 connexions -> 306300,24,5.026,23.435,15315.0
+  50 connexions -> 322030,0,6.699,28.663,16101.5
+  100 connexions -> 323270,0,10.139,37.013,16163.5
+  200 connexions -> 340950,198,15.271,47.593,17047.5
+  400 connexions -> 311768,400,28.516,70.759,15588.4
+  800 connexions -> 273164,800,58.370,102.201,13658.2
+Résultats : /home/mohamed_ali_frifita/projet9/perf/results/C3_v1_2.csv
+== C1 sur v1 (http://10.0.2.10/), run 3 ==
+  10 connexions -> 843440,20,2.948,18.411,14057.3
+Résultats : /home/mohamed_ali_frifita/projet9/perf/results/C1_v1_3.csv
+== C2 sur v1 (http://10.0.2.10/), run 3 ==
+  300 connexions -> 538145,99,20.499,59.360,17938.2
+Résultats : /home/mohamed_ali_frifita/projet9/perf/results/C2_v1_3.csv
+== C3 sur v1 (http://10.0.2.10/), run 3 ==
+  5 connexions -> 232294,4,0.509,0.623,11614.7
+  10 connexions -> 287600,0,2.469,17.383,14380.0
+  25 connexions -> 312035,24,5.789,30.870,15601.8
+  50 connexions -> 323425,48,7.038,30.260,16171.2
+  100 connexions -> 333421,96,9.975,36.443,16671.0
+  200 connexions -> 353663,0,15.148,49.000,17683.2
+  400 connexions -> 317176,0,28.137,71.093,15858.8
+  800 connexions -> 278981,800,59.122,102.415,13949.0
+Résultats : /home/mohamed_ali_frifita/projet9/perf/results/C3_v1_3.csv
+== Campagne v1 terminée : 3 répétitions ==

@@ -1,0 +1,7 @@
+]633;E;echo "Date : $(date -Iseconds)";16597684-134f-4ab9-8b74-b54d54391338]633;CDate : 2026-11-29T13:04:10+01:00
+Commit : d1a54ae
+WSL : 8 coeurs, 7.8Gi RAM
+Docker version 29.9.3, build 5457199
+/web1 500000000
+/web2 500000000
+/web3 500000000
