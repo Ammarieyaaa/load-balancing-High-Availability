@@ -518,6 +518,154 @@ Sous Git Bash : ajouter `export MSYS_NO_PATHCONV=1` en tête du script et rempla
 
 Retrait : `docker rm -f web4 web4-exporter`, après la vidange côté HAProxy.
 
+### 11.3 Bloc C : haute disponibilité (lb1, lb2) et tests de panne
+
+Le bloc C fournit les deux répartiteurs `lb1` et `lb2` (HAProxy + Keepalived dans le même conteneur, définis dans `ha/docker-compose.yml`), qui se partagent la **VIP 10.0.2.10** : `lb1` la porte, `lb2` la reprend en moins de 5 s s'il tombe (BNF2). Il contient aussi les scripts de panne et de mesure, et les résultats des tests (P1 à P4, split-brain). `lb1` et `lb2` ne sont définis que dans `ha/docker-compose.yml` ; la configuration de HAProxy est celle du bloc B (`lb/membre-B-load-balancing/`). Les tableaux détaillés des mesures sont dans [ha/RESULTATS.md](ha/RESULTATS.md).
+
+#### Contenu du dossier `ha/`
+
+```
+ha/
+├── docker-compose.yml       lb1 et lb2 (réseaux net_lb et net_web de A, en external)
+├── haproxy.cfg              configuration HAProxy utilisée par lb1 et lb2
+├── .env.example             modèle des mots de passe (copier en .env, jamais commité)
+├── lb/
+│   ├── Dockerfile           image HAProxy 2.8 + Keepalived + outils (tcpdump, iptables...)
+│   ├── entrypoint.sh        démarre HAProxy puis Keepalived
+│   ├── keepalived.conf.tpl  modèle de configuration Keepalived (rempli au démarrage)
+│   └── chk_haproxy.sh       contrôle « HAProxy tourne-t-il ? » utilisé par Keepalived
+├── scripts/                 pannes, mesures, charge, analyse (voir plus bas)
+├── results/                 CSV des mesures (<scénario>_<version>_<essai>.csv)
+├── captures/                captures réseau légères
+└── RESULTATS.md             tableaux détaillés des mesures
+```
+
+#### Mise en route
+
+Prérequis : le socle du bloc A.
+
+```bash
+cp ha/.env.example ha/.env      # puis éditer ha/.env : AUTH_PASS (8 caractères max) et STATS_PASS
+bash infra/deploy.sh v1         # déploie le socle puis lance ha/docker-compose.yml
+cd ha/scripts && ./vip.sh       # doit afficher : lb1 porte la VIP 10.0.2.10
+for i in 1 2 3 4 5 6; do docker exec client1 curl -s -m 3 http://10.0.2.10/whoami; done
+```
+
+On doit voir `web1 web2 web3` en alternance (round robin à poids égaux). Sans `ha/.env`, le déploiement s'arrête avec un message explicite. Sur Docker Engine (Linux ou WSL), si le test `curl` ci-dessus ne répond pas, voir la [section 14](#14-dépannage).
+
+#### HAProxy : copie d'intégration
+
+`ha/haproxy.cfg` est la configuration HAProxy utilisée par `lb1` et `lb2`. Elle reprend celle du bloc B avec les paramètres suivants, nécessaires à l'environnement intégré, qui doivent rester identiques dans le fichier de B :
+
+| Paramètre | Valeur | Raison |
+|---|---|---|
+| `bind *:80` | au lieu de `:8080` | le pare-feu n'autorise que `VIP:80` |
+| `option httpchk GET /health` | sans `/` final | le serveur web ne répond que sur `/health` exact |
+| serveurs `10.0.3.21` à `.23` | adresses fixes | un nom DNS ne se résout pas quand le conteneur est arrêté |
+| pas de `weight` | poids égaux | round robin équilibré (les poids restent dans `strategies/weighted.cfg`) |
+| `timeout connect 1s`, `timeout check 1s`, `fastinter 1s` | | détection d'un serveur en panne ≤ 10 s (BNF2) ; avec 5 s de `timeout connect`, la détection mesurée était de 12,5 s |
+| `retries 2`, `option redispatch` | | une requête échouée est renvoyée vers un autre serveur |
+| `stats auth "admin:${STATS_PASS}"` | mot de passe en variable | aucun mot de passe dans Git |
+| `http-request use-service prometheus-exporter if { path /metrics }` | | métriques pour Prometheus (bloc E) |
+
+#### Keepalived
+
+Le modèle `lb/keepalived.conf.tpl` est rempli au démarrage par `entrypoint.sh` (variables `STATE`, `PRIORITY`, `MY_IP`, `PEER_IP`, `AUTH_PASS`, interface détectée automatiquement).
+
+| Paramètre | lb1 | lb2 | Effet |
+|---|---|---|---|
+| `state` | MASTER | BACKUP | rôle au démarrage |
+| `priority` | 101 | 100 | la plus haute garde la VIP |
+| `advert_int` | 1 s | 1 s | une annonce VRRP par seconde |
+| `virtual_ipaddress` | 10.0.2.10/24 | 10.0.2.10/24 | VIP partagée |
+| `unicast_src_ip` / `unicast_peer` | 10.0.2.11 / .12 | 10.0.2.12 / .11 | annonces en unicast (plus fiable entre conteneurs) |
+| `vrrp_script chk_haproxy` | toutes les **1 s**, poids −20 | idem | si HAProxy s'arrête, la priorité de lb1 passe à 81 et lb2 reprend la VIP |
+| `authentication` | mot de passe `AUTH_PASS` | idem | voir les limites ci-dessous |
+
+**Délai de bascule en cas d'arrêt de lb1** : lb2 attend 3 × 1 s + (256 − 100)/256 × 1 s = **3,61 s** après la dernière annonce reçue. La capture Wireshark confirme cet écart (3,610 s).
+
+Choix pour les tests : `docker kill lb1` simule un plantage immédiat ; `docker stop lb1` met environ 10 s à arrêter réellement Keepalived (délai de Docker).
+
+#### Scripts de panne et de mesure (`ha/scripts/`)
+
+À lancer depuis `ha/scripts/`, après avoir vérifié `./vip.sh` (lb1) et, sous Docker Engine, `bridge-nf-call-iptables = 0`.
+
+| Script | Rôle |
+|---|---|
+| `vip.sh` | indique quel répartiteur porte la VIP |
+| `fail_lb.sh [kill\|haproxy]` | panne de lb1 : arrêt, plantage immédiat (`kill`) ou arrêt de HAProxy seul (`haproxy`) |
+| `fail_web.sh [web2]` | arrête un serveur web |
+| `restore.sh` | relance tout ce qui est arrêté (lb1, lb2, web1 à web3) |
+| `measure.sh <csv>` | une requête toutes les ~0,1 s depuis `client1` vers la VIP, résultat en CSV |
+| `analyze.sh <csv>` | durée de chaque coupure et requêtes perdues |
+| `latency.sh <csv>` | latence moyenne, p95, max |
+| `watch_web.sh [web2]` | état d'un serveur vu par HAProxy, avec l'heure de chaque changement |
+| `load.sh [n] [durée]`, `load_report.sh` | charge de `n` workers, puis bilan (requêtes, erreurs, lentes > 0,9 s, temps max) |
+| `split_brain.sh start\|stop` | coupe / rétablit le protocole VRRP entre lb1 et lb2 |
+
+Exemple, panne de lb1 (P2) :
+
+```bash
+# onglet 1
+./measure.sh ../results/P2kill_int_1.csv
+# onglet 2, ~10 s plus tard
+./fail_lb.sh kill ; sleep 8 ; ./vip.sh      # doit afficher lb2
+./restore.sh ; sleep 8 ; ./vip.sh           # doit afficher lb1
+# onglet 1 : Ctrl+C, puis
+./analyze.sh ../results/P2kill_int_1.csv
+```
+
+Autres scénarios :
+
+| Scénario | Commande de panne | Mesure |
+|---|---|---|
+| P2 : HAProxy tué, machine allumée | `./fail_lb.sh haproxy` | `measure.sh` + `analyze.sh` |
+| P1 / P4 : un serveur tombe puis revient | `./fail_web.sh web2` puis `./restore.sh` | `watch_web.sh` pour les heures de DOWN et UP |
+| P3 : panne sous charge | `./load.sh 10 70`, puis `./fail_web.sh web2` | `./load_report.sh` après la charge |
+| Split-brain | `./split_brain.sh start` puis `stop` | `./vip.sh` : les deux répartiteurs portent la VIP |
+
+Chaque mesure est répétée au moins 3 fois ; utiliser un nom de fichier différent à chaque essai.
+
+Capture VRRP (Wireshark) :
+
+```bash
+docker exec -it lb2 tcpdump -i any -n -U ip proto 112 -w /captures/vrrp_P2.pcap
+```
+
+Ne pas commiter les `.pcap` (ils contiennent le mot de passe VRRP en clair) : les ranger sur le Drive.
+
+#### Résultats mesurés du bloc C (environnement intégré)
+
+Mesures depuis `client1`, à travers le pare-feu. Détails, kit isolé et explications dans [ha/RESULTATS.md](ha/RESULTATS.md).
+
+| Scénario | Essais | Résultat (moyenne ± écart-type) | Pire cas | Exigence |
+|---|---|---|---|---|
+| Plantage de lb1 (`kill`) | 3 | coupure **3,33 ± 0,37 s** | 3,59 s | reprise de la VIP ≤ 5 s |
+| HAProxy tué sur lb1, contrôle `interval 1` | 6 | coupure **4,15 ± 0,45 s** | 4,71 s | reprise de la VIP ≤ 5 s |
+| web2 arrêté (P1) | 3 | détection **6,37 ± 0,72 s** | 7,19 s | détection ≤ 10 s |
+| web2 relancé (P4) | 3 | réintégration **2,47 ± 0,52 s** | 3,06 s | |
+| web2 arrêté sous charge (P3) | 3 | **0 erreur** sur ~136 500 requêtes ; détection 6,17 ± 1,02 s ; 54 ± 12 requêtes lentes (≈ 1 s) | 6,85 s | service disponible |
+
+Avec `interval 2` pour `chk_haproxy`, 1 essai sur 3 dépassait 5 s (5,22 s) : le contrôle a donc été ramené à 1 s. La marge du pire cas reste faible (0,29 s), et `measure.sh` ajoute jusqu'à ~1 s d'imprécision.
+
+#### Limites du bloc C
+
+- **Split-brain** : si le lien entre lb1 et lb2 est coupé alors que les deux fonctionnent, les deux portent la VIP. Ici le service reste disponible (0 erreur) car le service est sans état ; avec un service à état, ce serait dangereux. Pas de correction prévue ; pistes : second lien de heartbeat, fencing.
+- **Panne simultanée de lb1 et lb2** : service coupé, hors périmètre.
+- **Authentification VRRP** (`auth_type PASS`) : le mot de passe circule en clair dans les annonces ; elle protège contre une interférence accidentelle, pas contre un attaquant présent sur le réseau. Le réseau `net_lb` doit rester privé.
+- **Mesures** : réalisées sur un seul hôte Docker, avec `measure.sh` (timeout 0,4 s, `docker exec`) ; l'imprécision est de l'ordre de la seconde.
+
+#### Dépannage propre au bloc C
+
+Les cas généraux (VIP qui ne répond pas sous Docker Engine, construction des images) sont dans la [section 14](#14-dépannage).
+
+| Symptôme | Cause probable | Solution |
+|---|---|---|
+| « AUTH_PASS manquant » ou « STATS_PASS manquant » | `ha/.env` présent mais incomplet | éditer `ha/.env` : il doit contenir les deux lignes `AUTH_PASS=...` et `STATS_PASS=...` |
+| `Permission denied` sur un script | droit d'exécution perdu | `chmod +x ha/scripts/*.sh ha/lb/*.sh` |
+| `vip.sh` n'affiche rien | Keepalived n'a pas posé la VIP | `docker logs lb1`, vérifier `cap_add: NET_ADMIN` |
+| `watch_web.sh` affiche `web2 : ?` | mot de passe `/stats` absent ou faux | vérifier `STATS_PASS` dans `ha/.env` |
+
 ---
 
 ## 12. Résultats mesurés
@@ -556,8 +704,8 @@ Retrait : `docker rm -f web4 web4-exporter`, après la vidange côté HAProxy.
 | Latence moyenne et p95 | E | à mesurer | à mesurer |
 | Taux d'erreur, disponibilité | E | à mesurer | à mesurer |
 | Comparaison des 4 stratégies de répartition | B | sans objet | à mesurer |
-| Temps de basculement VIP, pannes P1 à P4 | C | sans objet | à mesurer |
-| Requêtes perdues pendant le basculement | C | sans objet | à mesurer |
+| Temps de basculement VIP, pannes P1 à P4 | C | sans objet | plantage de lb1 : **3,33 ± 0,37 s** ; HAProxy tué : **4,15 ± 0,45 s** (exigence ≤ 5 s) ; détection d'un serveur en panne : **6,37 ± 0,72 s** (exigence ≤ 10 s) ; réintégration : 2,47 ± 0,52 s (détails : section 11.3) |
+| Requêtes perdues pendant le basculement | C | sans objet | plantage de lb1 : 3,7 ; HAProxy tué : 9,8 ; panne de web2 : 5,3 ; **0 erreur** sur ~136 500 requêtes sous charge (détails : section 11.3) |
 | Délai d'intégration de web4 (C4), durée de vidange (C5) | D | sans objet | à mesurer |
 
 ---
@@ -638,7 +786,7 @@ Il n'y a pas de chef de projet : chaque membre est le responsable technique de s
 | ------ | ---- | ------- | ------ | ------------------ |
 | **A** | Infrastructure, réseau, service web, sécurité SSH | `infra/` | ✅ livré et testé | résumé et introduction du rapport ; test du README sur machine vierge ; export et impression |
 | **B** | Load balancing HAProxy, 4 stratégies, health checks | `lb/` | à intégrer | concepts fondamentaux ; partie HAProxy de la vidéo |
-| **C** | Haute disponibilité Keepalived/VRRP, pannes P1 à P4, split-brain | `ha/` | à intégrer | travaux connexes ; partie bascule VIP de la vidéo |
+| **C** | Haute disponibilité Keepalived/VRRP, pannes P1 à P4, split-brain | `ha/` | ✅ livré et testé | travaux connexes ; partie bascule VIP de la vidéo |
 | **D** | Scaling manuel `scale.sh`, scénarios C4 et C5 | `scale/` | à intégrer | discussion et conclusion ; démo `scale.sh add web4` |
 | **E** | Supervision Prometheus et Grafana, campagnes C1 à C3, V0 vs V1 | `monitoring/`, `perf/` | à intégrer | montage de la vidéo pitch ; partie Grafana de la vidéo |
 
