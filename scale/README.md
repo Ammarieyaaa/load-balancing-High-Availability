@@ -1,37 +1,44 @@
-README : Bloc D, Scaling manuel (scale.sh)
+# README : Bloc D, Scaling manuel (`scale.sh`)
 
-Projet 9 : Équilibrage de charge et haute disponibilité des services réseau
+**Projet 9 : Équilibrage de charge et haute disponibilité des services réseau**
 
-Responsable : membre D : maram saidani. Ce document explique, étape par étape, comment créer l'environnement de test, utiliser scale.sh et exécuter les tests C4 et C5.
+Responsable : membre D : maram saidani. Ce document explique, étape par étape, comment créer l'environnement de test, utiliser `scale.sh` et exécuter les tests C4 et C5.
 
-1. Contenu du dossier scale/
-Fichier	Rôle
-scale.sh	Ajoute (add) ou retire (remove) un serveur web à chaud
-test_C4.sh	Scénario C4 : ajout de web4 sous charge (300 requêtes)
-test_C5.sh	Scénario C5 : retrait de web4 sous charge, avec 6 connexions lentes
-docker-compose.yml, haproxy.cfg, nginx-health.conf	Environnement de test de D (HAProxy + 2 Nginx)
-monitoring/targets/web.json	Fichier de cibles Prometheus modifié par scale.sh
-resultats/	CSV bruts (C4_V1_n.csv, C5_V1_n.csv) et journaux des runs
-2. Prérequis
-Élément	Détail
-Système	Windows 10/11 avec PowerShell
-VirtualBox	Version 7.x installée
-Vagrant	Installé (vagrantup.com), Windows redémarré ensuite
-Mémoire	4 Go alloués à la VM recommandés (2 Go minimum, juste suffisant)
-Réseau	Connexion Internet au premier lancement (images Docker, paquets)
-3. Étape 1 : créer la machine virtuelle
+## 1. Contenu du dossier `scale/`
 
-Dans PowerShell, créez le dossier et le fichier Vagrantfile :
+| Fichier | Rôle |
+| --- | --- |
+| `scale.sh` | Ajoute (`add`) ou retire (`remove`) un serveur web à chaud |
+| `test_C4.sh` | Scénario C4 : ajout de web4 sous charge (300 requêtes) |
+| `test_C5.sh` | Scénario C5 : retrait de web4 sous charge, avec 6 connexions lentes |
+| `docker-compose.yml`, `haproxy.cfg`, `nginx-health.conf` | Environnement de test de D (HAProxy + 2 Nginx) |
+| `monitoring/targets/web.json` | Fichier de cibles Prometheus modifié par `scale.sh` |
+| `resultats/` | CSV bruts (`C4_V1_n.csv`, `C5_V1_n.csv`) et journaux des runs |
 
-powershell
+## 2. Prérequis
+
+| Élément | Détail |
+| --- | --- |
+| Système | Windows 10/11 avec PowerShell |
+| VirtualBox | Version 7.x installée |
+| Vagrant | Installé (vagrantup.com), Windows redémarré ensuite |
+| Mémoire | 4 Go alloués à la VM recommandés (2 Go minimum, juste suffisant) |
+| Réseau | Connexion Internet au premier lancement (images Docker, paquets) |
+
+## 3. Étape 1 : créer la machine virtuelle
+
+Dans PowerShell, créez le dossier et le fichier `Vagrantfile` :
+
+```powershell
 mkdir C:\projetD
 cd C:\projetD
 notepad Vagrantfile
 dir
+```
 
-Notepad demande de créer le fichier : répondez Oui. Collez le contenu ci-dessous, enregistrez, puis vérifiez avec dir que le fichier s'appelle Vagrantfile et non Vagrantfile.txt (sinon : ren Vagrantfile.txt Vagrantfile).
+Notepad demande de créer le fichier : répondez **Oui**. Collez le contenu ci-dessous, enregistrez, puis vérifiez avec `dir` que le fichier s'appelle `Vagrantfile` et non `Vagrantfile.txt` (sinon : `ren Vagrantfile.txt Vagrantfile`).
 
-ruby
+```ruby
 Vagrant.configure("2") do |config|
   config.vm.box = "ubuntu/jammy64"
   config.vm.provider "virtualbox" do |vb|
@@ -44,28 +51,34 @@ Vagrant.configure("2") do |config|
     usermod -aG docker vagrant
   SHELL
 end
+```
 
 Lancez la VM et entrez dedans (le premier démarrage télécharge Ubuntu et installe Docker, git, curl, jq, socat, unzip et bc ; comptez 10 minutes ou plus selon la connexion) :
 
-powershell
+```powershell
 vagrant up
 vagrant ssh
+```
 
 Vérifiez Docker dans la VM :
 
-bash
+```bash
 docker run --rm hello-world
-Action (PowerShell, dossier C:\projetD)	Commande
-Entrer dans la VM	vagrant ssh
-Sortir de la VM	exit
-Éteindre la VM	vagrant halt
-Rallumer la VM	vagrant up
-Supprimer la VM (efface tout ce qu'elle contient)	vagrant destroy : à ne taper qu'en dernier recours
-4. Étape 2 : l'environnement de test du bloc D
+```
 
-Cet environnement jetable (un HAProxy et deux Nginx) permet de développer et de mesurer scale.sh sans dépendre des autres blocs. Créez le dossier de travail puis les trois fichiers :
+| Action (PowerShell, dossier `C:\projetD`) | Commande |
+| --- | --- |
+| Entrer dans la VM | `vagrant ssh` |
+| Sortir de la VM | `exit` |
+| Éteindre la VM | `vagrant halt` |
+| Rallumer la VM | `vagrant up` |
+| Supprimer la VM (efface tout ce qu'elle contient) | `vagrant destroy` : à ne taper qu'en dernier recours |
 
-bash
+## 4. Étape 2 : l'environnement de test du bloc D
+
+Cet environnement jetable (un HAProxy et deux Nginx) permet de développer et de mesurer `scale.sh` sans dépendre des autres blocs. Créez le dossier de travail puis les trois fichiers :
+
+```bash
 mkdir -p ~/scale-test
 cd ~/scale-test
 
@@ -137,34 +150,40 @@ networks:
       config:
         - subnet: 10.0.3.0/24
 EOF
+```
 
 Lancez l'environnement :
 
-bash
+```bash
 docker compose up -d
 docker ps
+```
 
-Résultat attendu : trois conteneurs lb_test, web1, web2 en état Up.
+**Résultat attendu :** trois conteneurs `lb_test`, `web1`, `web2` en état `Up`.
 
 Testez la répartition et le socket d'administration :
 
-bash
+```bash
 for i in 1 2 3 4; do curl -s localhost:8080; done
 echo "show servers state" | socat - TCP:localhost:9999
 echo "set server be/web1 state drain" | socat - TCP:localhost:9999
 for i in 1 2 3 4; do curl -s localhost:8080; done
 echo "set server be/web1 state ready" | socat - TCP:localhost:9999
 for i in 1 2 3 4; do curl -s localhost:8080; done
-Commande	Résultat attendu
-boucle curl (1re)	Deux identifiants de serveurs qui alternent
-show servers state	Une ligne web1 et une ligne web2
-set server be/web1 state drain puis boucle	Les 4 réponses viennent du même serveur (web2)
-set server be/web1 state ready puis boucle	L'alternance entre les deux serveurs revient
-5. Étape 3 : créer scale.sh
+```
 
-Dans ~/scale-test, créez d'abord le fichier de cibles Prometheus :
+| Commande | Résultat attendu |
+| --- | --- |
+| boucle `curl` (1re) | Deux identifiants de serveurs qui alternent |
+| `show servers state` | Une ligne web1 et une ligne web2 |
+| `set server be/web1 state drain` puis boucle | Les 4 réponses viennent du même serveur (web2) |
+| `set server be/web1 state ready` puis boucle | L'alternance entre les deux serveurs revient |
 
-bash
+## 5. Étape 3 : créer `scale.sh`
+
+Dans `~/scale-test`, créez d'abord le fichier de cibles Prometheus :
+
+```bash
 mkdir -p monitoring/targets
 
 cat > monitoring/targets/web.json <<'EOF'
@@ -174,12 +193,13 @@ cat > monitoring/targets/web.json <<'EOF'
 EOF
 
 jq . monitoring/targets/web.json
+```
 
-Important : collez le script en 5 petits blocs, un à la fois. Un seul gros collage est parfois tronqué par le terminal et produit un fichier cassé. Après le dernier bloc, vérifiez la syntaxe avec la commande de la fin.
+> **Important :** collez le script en 5 petits blocs, un à la fois. Un seul gros collage est parfois tronqué par le terminal et produit un fichier cassé. Après le dernier bloc, vérifiez la syntaxe avec la commande de la fin.
 
-Bloc 1 : variables et début de add (crée le fichier) :
+**Bloc 1 : variables et début de `add` (crée le fichier) :**
 
-bash
+```bash
 cat > scale.sh <<'EOF'
 #!/bin/bash
 # scale.sh - Usage : ./scale.sh add web4  |  ./scale.sh remove web4
@@ -201,10 +221,11 @@ add() {
   LAST=$((20 + N))
   IP="$IP_PREFIX.$LAST"
 EOF
+```
 
-Bloc 2 : vérifications, création du conteneur, contrôle de /health :
+**Bloc 2 : vérifications, création du conteneur, contrôle de `/health` :**
 
-bash
+```bash
 cat >> scale.sh <<'EOF'
   if [ "$LAST" -lt "$POOL_MIN" ] || [ "$LAST" -gt "$POOL_MAX" ]; then
     echo "ERREUR : $IP hors du pool"; exit 1
@@ -226,10 +247,11 @@ cat >> scale.sh <<'EOF'
     docker rm -f "$NAME" >/dev/null; exit 1
   fi
 EOF
+```
 
-Bloc 3 : modification de la configuration, validation, rollback, rechargement :
+**Bloc 3 : modification de la configuration, validation, rollback, rechargement :**
 
-bash
+```bash
 cat >> scale.sh <<'EOF'
   cp "$CONFIG" "$CONFIG.bak"
   sed "/# END-SERVERS/i\    server $NAME $IP:80 check inter 2s fall 3 rise 2" "$CONFIG.bak" > "$CONFIG.new"
@@ -244,10 +266,11 @@ cat >> scale.sh <<'EOF'
   echo "OK : $NAME ajoute ($IP)"
 }
 EOF
+```
 
-Bloc 4 : fonction remove :
+**Bloc 4 : fonction `remove` :**
 
-bash
+```bash
 cat >> scale.sh <<'EOF'
 
 remove() {
@@ -282,10 +305,11 @@ remove() {
   echo "OK : $NAME retire"
 }
 EOF
+```
 
-Bloc 5 : cibles Prometheus et point d'entrée :
+**Bloc 5 : cibles Prometheus et point d'entrée :**
 
-bash
+```bash
 cat >> scale.sh <<'EOF'
 
 TARGETS_FILE="./monitoring/targets/web.json"
@@ -310,42 +334,51 @@ esac
 EOF
 
 chmod +x scale.sh
+```
 
 Vérification de la syntaxe :
 
-bash
+```bash
 bash -n scale.sh && echo "FICHIER OK"
+```
 
-Résultat attendu : FICHIER OK.
+**Résultat attendu :** `FICHIER OK`.
 
-6. Utilisation de scale.sh
+## 6. Utilisation de `scale.sh`
 
-Syntaxe : ./scale.sh add webN ou ./scale.sh remove webN, avec N entre 4 et 10 (adresses 10.0.3.24 à 10.0.3.30). Exemple complet :
+Syntaxe : `./scale.sh add webN` ou `./scale.sh remove webN`, avec N entre 4 et 10 (adresses `10.0.3.24` à `10.0.3.30`). Exemple complet :
 
-bash
+```bash
 ./scale.sh add web4
 sleep 6
 for i in 1 2 3 4 5 6; do curl -s localhost:8080; done
 ./scale.sh remove web4
-Ce que fait add
-Vérifie le nom (webN), l'adresse (dans le pool .24 à .30) et que le nom n'existe pas.
-Crée le conteneur Nginx sur l'adresse calculée et attend que /health réponde (10 essais).
-Sauvegarde haproxy.cfg, insère la ligne server avant # END-SERVERS, valide avec haproxy -c et restaure la sauvegarde si la configuration est invalide.
-Recharge HAProxy en douceur (signal USR2) et ajoute la cible adresse:9113 dans web.json.
-Ce que fait remove
-Refuse si moins de 2 autres serveurs sont UP.
-Passe le serveur en DRAIN, puis attend 0 session (60 s au maximum, lecture de show stat).
-Passe en MAINT, retire la ligne server, valide, recharge, retire la cible Prometheus et supprime le conteneur.
-Messages d'erreur
+```
+
+### Ce que fait `add`
+
+- Vérifie le nom (`webN`), l'adresse (dans le pool `.24` à `.30`) et que le nom n'existe pas.
+- Crée le conteneur Nginx sur l'adresse calculée et attend que `/health` réponde (10 essais).
+- Sauvegarde `haproxy.cfg`, insère la ligne `server` avant `# END-SERVERS`, valide avec `haproxy -c` et restaure la sauvegarde si la configuration est invalide.
+- Recharge HAProxy en douceur (signal `USR2`) et ajoute la cible `adresse:9113` dans `web.json`.
+
+### Ce que fait `remove`
+
+- Refuse si moins de 2 autres serveurs sont UP.
+- Passe le serveur en DRAIN, puis attend 0 session (60 s au maximum, lecture de `show stat`).
+- Passe en MAINT, retire la ligne `server`, valide, recharge, retire la cible Prometheus et supprime le conteneur.
+
+### Messages d'erreur
 
 Les cas « conteneur qui ne répond pas » (annulation et suppression) et « configuration invalide » (rollback) sont aussi présents dans le code.
 
-7. Étape 4 : les tests C4 et C5
+## 7. Étape 4 : les tests C4 et C5
 
-C4 prouve que l'ajout d'un serveur ne coupe aucune requête. C5 prouve que le retrait attend la fin des connexions en cours. Chaque scénario est exécuté 3 fois et écrit un CSV (horodatage,code,serveur).
+**C4** prouve que l'ajout d'un serveur ne coupe aucune requête. **C5** prouve que le retrait attend la fin des connexions en cours. Chaque scénario est exécuté 3 fois et écrit un CSV (`horodatage,code,serveur`).
 
-Créer test_C4.sh
-bash
+### Créer `test_C4.sh`
+
+```bash
 cat > test_C4.sh <<'EOF'
 #!/bin/bash
 # Usage : ./test_C4.sh NUMERO_RUN   (ex : ./test_C4.sh 1)
@@ -369,8 +402,11 @@ EOF
 
 chmod +x test_C4.sh
 bash -n test_C4.sh && echo "FICHIER OK"
-Créer test_C5.sh (en 2 blocs)
-bash
+```
+
+### Créer `test_C5.sh` (en 2 blocs)
+
+```bash
 cat > test_C5.sh <<'EOF'
 #!/bin/bash
 # Usage : ./test_C5.sh NUMERO_RUN
@@ -392,7 +428,9 @@ done
   done ) &
 sleep 2
 EOF
-bash
+```
+
+```bash
 cat >> test_C5.sh <<'EOF'
 echo "Sessions web4 avant retrait : $(echo 'show stat' | socat - TCP:127.0.0.1:9999 | awk -F, '$1=="be" && $2=="web4" {print $5}')"
 echo "Retrait de web4..."
@@ -408,33 +446,39 @@ EOF
 chmod +x test_C5.sh
 bash -n test_C5.sh && echo "FICHIER OK"
 grep -c "slow_" test_C5.sh
+```
 
-Résultat attendu : FICHIER OK.
+**Résultat attendu :** `FICHIER OK`.
 
-Lancer un run (toujours en arrière-plan)
-bash
+### Lancer un run (toujours en arrière-plan)
+
+```bash
 rm -f C4_V1_*.csv C4_V1_*.csv.t c4_run*.log
 ./test_C4.sh 1 > c4_run1.log 2>&1 &
+```
 
-Le prompt revient tout de suite. Attendez environ 60 secondes sans rien taper, puis lisez le résultat :
+Le prompt revient tout de suite. Attendez environ 60 secondes **sans rien taper**, puis lisez le résultat :
 
-bash
+```bash
 cat c4_run1.log
 cat C4_V1_1.csv.t
+```
 
-Résultat attendu : Requetes OK : 300 / 300, 3 serveurs dans la liste, et deux lignes T_ADD et T_FIN. Lancez ensuite le run 2 (./test_C4.sh 2 > c4_run2.log 2>&1 &), puis le run 3, un par un.
+**Résultat attendu :** `Requetes OK : 300 / 300`, 3 serveurs dans la liste, et deux lignes `T_ADD` et `T_FIN`. Lancez ensuite le run 2 (`./test_C4.sh 2 > c4_run2.log 2>&1 &`), puis le run 3, **un par un**.
 
 Pour C5, même principe (environ 45 secondes par run) :
 
-bash
+```bash
 rm -f C5_V1_*.csv c5_run*.log slow_*.rc
 ./test_C5.sh 1 > c5_run1.log 2>&1 &
 cat c5_run1.log
+```
 
-Résultat attendu : Sessions web4 avant retrait supérieur ou égal à 1, une durée de vidange d'environ 20 à 30 s, Erreurs requetes normales : 0 / 300 et Connexions lentes en echec : 0 / 6. Relancez les runs 2 et 3 de la même façon (sans le rm).
+**Résultat attendu :** Sessions web4 avant retrait supérieur ou égal à 1, une durée de vidange d'environ 20 à 30 s, `Erreurs requetes normales : 0 / 300` et `Connexions lentes en echec : 0 / 6`. Relancez les runs 2 et 3 de la même façon (sans le `rm`).
 
-Calculer les résultats
-bash
+### Calculer les résultats
+
+```bash
 grep "Requetes OK" c4_run*.log
 
 for r in 1 2 3; do
@@ -449,76 +493,92 @@ done
 cat c5_run1.log c5_run2.log c5_run3.log
 
 grep "Duree de vidange" c5_run*.log | awk '{v=$(NF-1); s+=v; q+=v*v; n++} END{m=s/n; printf "moyenne=%.2f s ecart-type=%.2f s\n", m, sqrt((q-n*m*m)/(n-1))}'
+```
 
-Le délai d'intégration est le temps entre T_ADD (début de add) et la première réponse de web4. Sa résolution est d'environ 0,1 s, car une requête part toutes les 0,1 s.
+Le délai d'intégration est le temps entre `T_ADD` (début de `add`) et la première réponse de web4. Sa résolution est d'environ 0,1 s, car une requête part toutes les 0,1 s.
 
-8. Résultats obtenus
-C4 : ajout de web4 sous charge
-Run	Erreurs	Durée de add	Délai d'intégration
-1	0 / 300	1,66 s	2,06 s
-2	0 / 300	1,73 s	2,04 s
-3	0 / 300	1,68 s	2,02 s
-Moyenne ± écart-type	0	1,69 ± 0,03 s	2,04 ± 0,02 s
-C5 : retrait de web4 sous charge
-Run	Sessions de web4 avant retrait	Erreurs	Connexions lentes coupées	Durée de vidange
-1	1	0 / 300	0 / 6	23,86 s
-2	1	0 / 300	0 / 6	31,96 s
-3	2	0 / 300	0 / 6	23,85 s
-Moyenne ± écart-type		0	0	26,56 ± 4,68 s
-9. Démonstration pour la vidéo
+## 8. Résultats obtenus
 
-La vidéo d'installation prévoit scale.sh add web4 puis remove web4.
+### C4 : ajout de web4 sous charge
 
-Fenêtre B : la charge (à laisser tourner pendant toute la démo)
-bash
+| Run | Erreurs | Durée de `add` | Délai d'intégration |
+| --- | --- | --- | --- |
+| 1 | 0 / 300 | 1,66 s | 2,06 s |
+| 2 | 0 / 300 | 1,73 s | 2,04 s |
+| 3 | 0 / 300 | 1,68 s | 2,02 s |
+| **Moyenne ± écart-type** | 0 | 1,69 ± 0,03 s | 2,04 ± 0,02 s |
+
+### C5 : retrait de web4 sous charge
+
+| Run | Sessions de web4 avant retrait | Erreurs | Connexions lentes coupées | Durée de vidange |
+| --- | --- | --- | --- | --- |
+| 1 | 1 | 0 / 300 | 0 / 6 | 23,86 s |
+| 2 | 1 | 0 / 300 | 0 / 6 | 31,96 s |
+| 3 | 2 | 0 / 300 | 0 / 6 | 23,85 s |
+| **Moyenne ± écart-type** | | 0 | 0 | 26,56 ± 4,68 s |
+
+## 9. Démonstration pour la vidéo
+
+La vidéo d'installation prévoit `scale.sh add web4` puis `remove web4`.
+
+### Fenêtre B : la charge (à laisser tourner pendant toute la démo)
+
+```bash
 while true; do R=$(curl -s -m 2 -w ' HTTP %{http_code}' localhost:8080 | tr '\n' ' '); echo "$(date +%T) $R"; sleep 0.3; done
+```
 
 On voit en direct que les requêtes continuent d'être servies pendant l'ajout et le retrait : rien ne se coupe.
 
-Fenêtre A : les commandes à filmer
+### Fenêtre A : les commandes à filmer
 
-Scène 1 : l'état de départ (10 s)
+**Scène 1 : l'état de départ (10 s)**
 
-bash
+```bash
 docker ps
 tail -5 haproxy.cfg
+```
 
-On voit lb_test, web1, web2, et les deux lignes server entre les marqueurs. Dans la fenêtre B, deux identifiants alternent.
+On voit `lb_test`, `web1`, `web2`, et les deux lignes `server` entre les marqueurs. Dans la fenêtre B, deux identifiants alternent.
 
-Scène 2 : ajout de web4 sous charge (20 s)
+**Scène 2 : ajout de web4 sous charge (20 s)**
 
-bash
+```bash
 ./scale.sh add web4
+```
 
-On voit Creation de web4..., Attente de /health..., OK : web4 ajoute. Dans la fenêtre B, un troisième identifiant apparaît environ 2 s plus tard, sans aucun code autre que 200.
+On voit `Creation de web4...`, `Attente de /health...`, `OK : web4 ajoute`. Dans la fenêtre B, un troisième identifiant apparaît environ 2 s plus tard, sans aucun code autre que 200.
 
-bash
+```bash
 tail -5 haproxy.cfg
 jq -c '.[0].targets' monitoring/targets/web.json
+```
 
-On voit la ligne server web4 et la cible 10.0.3.24:9113.
+On voit la ligne `server web4` et la cible `10.0.3.24:9113`.
 
-Scène 3 : retrait de web4 avec des connexions en cours (45 s environ)
+**Scène 3 : retrait de web4 avec des connexions en cours (45 s environ)**
 
-bash
+```bash
 for i in 1 2 3 4 5 6; do ( (sleep 25; echo x) | curl -s -m 40 -T - http://localhost:8080/ >/dev/null ) & done
 sleep 2
 echo "show stat" | socat - TCP:127.0.0.1:9999 | awk -F, '$1=="be" {print $2, "sessions:", $5}'
 time ./scale.sh remove web4
+```
 
-Scène 4 : les protections du script (15 s)
+**Scène 4 : les protections du script (15 s)**
 
-bash
+```bash
 ./scale.sh add serveur4
 ./scale.sh add web50
 ./scale.sh remove web1
+```
 
 On voit les refus : nom invalide, adresse hors du pool, retrait refusé avec seulement 1 autre serveur UP.
 
-Scène 5 : les résultats mesurés (15 s)
+**Scène 5 : les résultats mesurés (15 s)**
 
-bash
+```bash
 grep "Requetes OK" c4_run*.log
 grep "Duree de vidange" c5_run*.log
+```
 
 On voit 300/300 pour chaque run C4, et les durées de vidange de C5.
