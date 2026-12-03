@@ -808,7 +808,13 @@ Vérification en V1 : `docker stop web2`, attendre environ 20 s, puis consulter 
 | Débit (requêtes/s), campagnes C1 à C3 | E | C1 : **4 557 ± 129** ; C2 : **5 386 ± 191** ; pic de C3 : 5 627 (à 100 connexions) | C1 : **13 003 ± 1 780** ; C2 : **17 297 ± 1 019** ; pic de C3 : 16 962 (à 200 connexions) |
 | Latence moyenne et p95 (ms) | E | C1 : 20,9 et 77,6 ; C2 : 57,0 et 101,4 | C1 : 3,0 et 18,6 ; C2 : 20,9 et 59,3 |
 | Taux d'erreur (délais dépassés de `wrk`), disponibilité | E | erreurs : 0,072 % des requêtes ; disponibilité : sans objet | erreurs : 0,034 % des requêtes ; continuité du service : voir bloc C (section 11.3) |
-| Comparaison des 4 stratégies de répartition | B | sans objet | à mesurer |
+| Comparaison des 4 stratégies de répartition | B | sans objet | FAST (wrk 2t/30c/20s) : roundrobin 547,9 req/s · leastconn 480,8 req/s · source 472,4 req/s · weighted 421,6 req/s.
+
+
+SLOW (slow.bin 100 Ko) : leastconn 595,4 req/s (+23,8 %) · source 488,2 req/s (+3,3 %) · roundrobin 11,95 req/s (-97,8 %) · weighted 7,4 req/s (-98,2 %).
+
+
+Répartition : roundrobin 3/3/3 (9 req) ; weighted (3:2:1) 30/20/10 (60 req) ; source 1 IP = 1 serveur (WEB3 depuis l'hôte, 5/5 par client Docker) ; leastconn adapte le routage aux connexions longues (WEB1 ralenti ~10 Ko/s, ~9,27 s). |
 | Temps de basculement VIP, pannes P1 à P4 | C | sans objet | plantage de lb1 : **3,33 ± 0,37 s** ; HAProxy tué : **4,15 ± 0,45 s** (exigence ≤ 5 s) ; détection d'un serveur en panne : **6,37 ± 0,72 s** (exigence ≤ 10 s) ; réintégration : 2,47 ± 0,52 s (détails : section 11.3) |
 | Requêtes perdues pendant le basculement | C | sans objet | plantage de lb1 : 3,7 ; HAProxy tué : 9,8 ; panne de web2 : 5,3 ; **0 erreur** sur ~136 500 requêtes sous charge (détails : section 11.3) |
 | Délai d'intégration de web4 (C4), durée de vidange (C5) | D | sans objet | à mesurer |
