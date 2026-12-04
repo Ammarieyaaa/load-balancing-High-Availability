@@ -12,7 +12,7 @@
 ![Grafana](https://img.shields.io/badge/Grafana-tableaux%20de%20bord-F46800?logo=grafana&logoColor=white)
 ![Tests](https://img.shields.io/badge/tests%20socle-33%2F33%20OK-brightgreen)
 
-GL3 Réseaux et Systèmes Répartis · Projet 9 · Équipe de 5 responsables techniques
+GL3 · Projet 9 
 
 </div>
 
@@ -36,7 +36,6 @@ GL3 Réseaux et Systèmes Répartis · Projet 9 · Équipe de 5 responsables tec
 14. [Dépannage](#14-dépannage)
 15. [Structure du dépôt](#15-structure-du-dépôt)
 16. [Équipe et répartition](#16-équipe-et-répartition)
-17. [Règles Git de l'équipe](#17-règles-git-de-léquipe)
 
 ---
 
@@ -811,7 +810,7 @@ Vérification en V1 : `docker stop web2`, attendre environ 20 s, puis consulter 
 | Comparaison des 4 stratégies de répartition | B | sans objet | **FAST (`wrk` 2t/30c/20s) :** `roundrobin` 547,9 req/s · `leastconn` 480,8 req/s · `source` 472,4 req/s · `weighted` 421,6 req/s.<br>**SLOW (`slow.bin` 100 Ko) :** `leastconn` 595,4 req/s (+23,8 %) · `source` 488,2 req/s (+3,3 %) · `roundrobin` 11,95 req/s (-97,8 %) · `weighted` 7,4 req/s (-98,2 %).<br>**Répartition :** `roundrobin` 3/3/3 (9 req) ; `weighted` (3:2:1) 30/20/10 (60 req) ; `source` 1 IP = 1 serveur (`WEB3` depuis l'hôte, 5/5 par client Docker) ; `leastconn` adapte le routage aux connexions longues (`WEB1` ralenti ~10 Ko/s, ~9,27 s). |
 | Temps de basculement VIP, pannes P1 à P4 | C | sans objet | plantage de lb1 : **3,33 ± 0,37 s** ; HAProxy tué : **4,15 ± 0,45 s** (exigence ≤ 5 s) ; détection d'un serveur en panne : **6,37 ± 0,72 s** (exigence ≤ 10 s) ; réintégration : 2,47 ± 0,52 s (détails : section 11.3) |
 | Requêtes perdues pendant le basculement | C | sans objet | plantage de lb1 : 3,7 ; HAProxy tué : 9,8 ; panne de web2 : 5,3 ; **0 erreur** sur ~136 500 requêtes sous charge (détails : section 11.3) |
-| Délai d'intégration de web4 (C4), durée de vidange (C5) | D | sans objet | à mesurer |
+| Délai d'intégration de web4 (C4), durée de vidange (C5) | D | sans objet | **C4 (ajout de web4, 3 essais, 300 requêtes par essai) :** 0 / 300 erreur ; durée de `add` **1,69 ± 0,03 s** ; délai d'intégration **2,04 ± 0,02 s**.<br>**C5 (retrait de web4 sous charge, 3 essais, 300 requêtes et 6 connexions lentes par essai) :** 0 / 300 erreur ; 0 / 6 connexion lente coupée ; durée de vidange **26,56 ± 4,68 s** (23,86 s · 31,96 s · 23,85 s).<br>Mesures faites dans l'environnement de test de D (un HAProxy, deux Nginx). **Validation sur l'environnement de A (via la VIP) :** `add web4` : rotation web1 à web4 ; `remove web4` : DRAIN puis MAINT ; avec 8 téléchargements en cours, `remove` dure 10,4 s puis 15,6 s et les 8 téléchargements finissent avec le code 0. |
 
 Mesures du bloc E : moyenne ± écart-type sur 3 essais, serveurs web limités à 0,5 CPU, détails et graphiques dans `perf/graphs/` et à la [section 11.4](#114-bloc-e--supervision-et-performance). Le taux d'erreur ne classe pas les versions : voir les limites du bloc E.
 
@@ -901,13 +900,13 @@ Mesures du bloc E : moyenne ± écart-type sur 3 essais, serveurs web limités �
 
 Il n'y a pas de chef de projet : chaque membre est le responsable technique de son bloc et rédige ses propres sections.
 
-| Membre | Bloc | Dossier | Statut | Tâches transverses |
-| ------ | ---- | ------- | ------ | ------------------ |
-| **A** | Infrastructure, réseau, service web, sécurité SSH | `infra/` | ✅ livré et testé | résumé et introduction du rapport ; test du README sur machine vierge ; export et impression |
-| **B** | Load balancing HAProxy, 4 stratégies, health checks | `lb/` | à intégrer | concepts fondamentaux ; partie HAProxy de la vidéo |
-| **C** | Haute disponibilité Keepalived/VRRP, pannes P1 à P4, split-brain | `ha/` | ✅ livré et testé | travaux connexes ; partie bascule VIP de la vidéo |
-| **D** | Scaling manuel `scale.sh`, scénarios C4 et C5 | `scale/` | à intégrer | discussion et conclusion ; démo `scale.sh add web4` |
-| **E** | Supervision Prometheus et Grafana, campagnes C1 à C3, V0 vs V1 | `monitoring/`, `perf/` | à intégrer | montage de la vidéo pitch ; partie Grafana de la vidéo |
+| Membre | Bloc | Dossier | Tâches transverses |
+| ------ | ---- | ------- | ------------------ |
+| **A** | Infrastructure, réseau, service web, sécurité SSH | `infra/` | résumé et introduction du rapport ; test du README sur machine vierge ; export et impression |
+| **B** | Load balancing HAProxy, 4 stratégies, health checks | `lb/` | concepts fondamentaux ; partie HAProxy de la vidéo |
+| **C** | Haute disponibilité Keepalived/VRRP, pannes P1 à P4, split-brain | `ha/` | travaux connexes ; partie bascule VIP de la vidéo |
+| **D** | Scaling manuel `scale.sh`, scénarios C4 et C5 | `scale/` | discussion et conclusion ; démo `scale.sh add web4` |
+| **E** | Supervision Prometheus et Grafana, campagnes C1 à C3, V0 vs V1 | `monitoring/`, `perf/` | montage de la vidéo pitch ; partie Grafana de la vidéo |
 
 ### Livrables de la remise finale
 
@@ -917,13 +916,3 @@ Il n'y a pas de chef de projet : chaque membre est le responsable technique de s
 | Vidéo d'installation et de tests | 10 min max : installation puis fonctionnalités | Drive |
 | Vidéo pitch | 3 min max | Drive |
 | Rapport scientifique | 25 pages max, Word ou PDF, plus une version papier | Drive + papier |
-
----
-
-## 17. Règles Git de l'équipe
-
-- **Un dossier par membre** : chacun ne modifie que son dossier, ce qui évite presque tous les conflits.
-- **Une branche par membre** (`branche-A`, `branche-B`, ...), fusionnée dans `main` seulement quand le bloc fonctionne avec `bash infra/deploy.sh v1`.
-- **Messages de commit clairs**, préfixés par le bloc : `lb: ajout stratégie leastconn`, `ha: script fail_lb.sh`.
-- **Jamais de mot de passe ni de clé dans Git** : utiliser un fichier `.env`, qui est exclu par `.gitignore`.
-- **Vidéos et captures lourdes sur le Drive**, pas dans Git.
