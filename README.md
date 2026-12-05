@@ -37,6 +37,10 @@ GL3 · Projet 9
 15. [Structure du dépôt](#15-structure-du-dépôt)
 16. [Équipe et répartition](#16-équipe-et-répartition)
 
+> **Rapports du projet**
+> - [Rendu de conception](docs/rapports/rendu-conception.pdf) : besoins, architecture, configurations prévues et plan de validation.
+> - [Rapport final](docs/rapports/rapport-final.pdf) : réalisation, mesures et résultats comparatifs V0/V1 (25 pages).
+
 ---
 
 ## 1. Le problème et notre solution
@@ -890,6 +894,9 @@ Mesures du bloc E : moyenne ± écart-type sur 3 essais, serveurs web limités �
 ├── monitoring/                Bloc E : Prometheus, Grafana, tableau de bord
 ├── perf/                      Bloc E : scripts de charge C1 à C3, CSV bruts
 └── docs/
+    ├── rapports/
+    │   ├── rendu-conception.pdf   rendu de conception (avant réalisation)
+    │   └── rapport-final.pdf      rapport final (réalisation et mesures)
     ├── schema-reseau.md       schéma et matrice des flux
     └── rapport_partie_A.md    sections du rapport rédigées par A
 ```
@@ -915,4 +922,5 @@ Il n'y a pas de chef de projet : chaque membre est le responsable technique de s
 | README | ce document (installation et exécution pas à pas) | dépôt + Drive |
 | Vidéo d'installation et de tests | 10 min max : installation puis fonctionnalités | Drive |
 | Vidéo pitch | 3 min max | Drive |
-| Rapport scientifique | 25 pages max, Word ou PDF, plus une version papier | Drive + papier |
+| Rapport scientifique | 25 pages max, Word ou PDF, plus une version papier | [docs/rapports/rapport-final.pdf](docs/rapports/rapport-final.pdf) + Drive + papier |
+| Rendu de conception | besoins, architecture, plan de validation | [docs/rapports/rendu-conception.pdf](docs/rapports/rendu-conception.pdf) |
