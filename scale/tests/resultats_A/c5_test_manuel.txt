@@ -1,0 +1,4 @@
+Test manuel C5 (env. A, via VIP 10.0.2.10) :
+8 telechargements de 6 Mo (big.bin, 512 ko/s) lances, puis scale.sh remove web4 apres 3 s.
+Duree de remove : 10.438 s
+Telechargements : rc1 a rc8 = 0 (aucune coupure)
