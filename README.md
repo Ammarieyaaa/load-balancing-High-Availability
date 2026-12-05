@@ -909,11 +909,12 @@ Il n'y a pas de chef de projet : chaque membre est le responsable technique de s
 
 | Membre | Bloc | Dossier | Tâches transverses |
 | ------ | ---- | ------- | ------------------ |
-| **A** | Infrastructure, réseau, service web, sécurité SSH | `infra/` | résumé et introduction du rapport ; test du README sur machine vierge ; export et impression |
-| **B** | Load balancing HAProxy, 4 stratégies, health checks | `lb/` | concepts fondamentaux ; partie HAProxy de la vidéo |
-| **C** | Haute disponibilité Keepalived/VRRP, pannes P1 à P4, split-brain | `ha/` | travaux connexes ; partie bascule VIP de la vidéo |
-| **D** | Scaling manuel `scale.sh`, scénarios C4 et C5 | `scale/` | discussion et conclusion ; démo `scale.sh add web4` |
-| **E** | Supervision Prometheus et Grafana, campagnes C1 à C3, V0 vs V1 | `monitoring/`, `perf/` | montage de la vidéo pitch ; partie Grafana de la vidéo |
+| **A** · Eya Ammari | Infrastructure, réseau, service web, sécurité SSH | `infra/` | résumé et introduction du rapport ; test du README sur machine vierge ; export et impression |
+| **B** · Jlassi Malak | Load balancing HAProxy, 4 stratégies, health checks | `lb/` | concepts fondamentaux ; partie HAProxy de la vidéo |
+| **C** · Raed Jani | Haute disponibilité Keepalived/VRRP, pannes P1 à P4, split-brain | `ha/` | travaux connexes ; partie bascule VIP de la vidéo |
+| **D** · Maram Saidani | Scaling manuel `scale.sh`, scénarios C4 et C5 | `scale/` | discussion et conclusion ; démo `scale.sh add web4` |
+| **E** · Mouhamed Ali Frifita | Supervision Prometheus et Grafana, campagnes C1 à C3, V0 vs V1 | `monitoring/`, `perf/` | montage de la vidéo pitch ; partie Grafana de la vidéo |
+| **Conception** · Malek Gdara, Mohamed Yassine Lajmi, Mayssa Souihi, Nefzi May | Rendu de conception : besoins, architecture, configurations prévues, plan de validation | `docs/rapports/` | rédaction du rendu de conception |
 
 ### Livrables de la remise finale
 
